@@ -21,9 +21,12 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/klog/v2"
 
 	"github.com/kubeedge/api/apis/reliablesyncs/v1alpha1"
@@ -107,6 +110,10 @@ type messageDispatcher struct {
 
 	// clusterObjectSyncLister can list/get clusterObjectSync from the shared informer's store
 	clusterObjectSyncLister synclisters.ClusterObjectSyncLister
+
+	// syncRecordQueue holds the objectSyncs and clusterObjectSyncs to create
+	// for resources sent to an edge node for the first time.
+	syncRecordQueue workqueue.TypedRateLimitingInterface[syncRecord]
 }
 
 // NewMessageDispatcher initializes a new MessageDispatcher
@@ -120,10 +127,13 @@ func NewMessageDispatcher(
 		clusterObjectSyncLister: clusterObjectSyncLister,
 		reliableClient:          reliableClient,
 		SessionManager:          sessionManager,
+		syncRecordQueue:         newSyncRecordQueue(defaultSyncRecordRateLimiter()),
 	}
 }
 
 func (md *messageDispatcher) DispatchDownstream() {
+	go md.runSyncRecordWorkers(beehivecontext.Done())
+
 	for {
 		select {
 		case <-beehivecontext.Done():
@@ -287,7 +297,6 @@ func (md *messageDispatcher) enqueueAckMessage(nodeID string, msg *beehivemodel.
 }
 
 func (md *messageDispatcher) enqueueNonNamespacedResource(nodeID string, msg *beehivemodel.Message) bool {
-	resourceName, _ := messagelayer.GetResourceName(*msg)
 	resourceUID, err := common.GetMessageUID(*msg)
 	if err != nil {
 		klog.Errorf("fail to get message UID for message: %s", msg.Header.ID)
@@ -304,42 +313,10 @@ func (md *messageDispatcher) enqueueNonNamespacedResource(nodeID string, msg *be
 		}
 
 	case err != nil && apierrors.IsNotFound(err):
-		// If clusterObjectSync is not exist, this indicates that the message is coming
-		// for the first time, We create clusterObjectSync for the resource directly.
-		clusterObjectSync := &v1alpha1.ClusterObjectSync{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: clusterObjectSyncName,
-			},
-			Spec: v1alpha1.ObjectSyncSpec{
-				ObjectAPIVersion: util.GetMessageAPIVersion(msg),
-				ObjectKind:       util.GetMessageResourceType(msg),
-				ObjectName:       resourceName,
-			},
-		}
-
-		clusterObjectSync, err := md.reliableClient.
-			ReliablesyncsV1alpha1().
-			ClusterObjectSyncs().
-			Create(context.Background(), clusterObjectSync, metav1.CreateOptions{})
-		if err != nil {
-			klog.ErrorS(err, "Failed to create clusterObjectSync",
-				"clusterObjectSyncName", clusterObjectSyncName,
-				"resourceName", resourceName)
-			return false
-		}
-
-		clusterObjectSync.Status.ObjectResourceVersion = "0"
-		_, err = md.reliableClient.
-			ReliablesyncsV1alpha1().
-			ClusterObjectSyncs().
-			UpdateStatus(context.Background(), clusterObjectSync, metav1.UpdateOptions{})
-		if err != nil {
-			klog.ErrorS(err, "Failed to update clusterObjectSync",
-				"clusterObjectSyncName", clusterObjectSyncName,
-				"resourceName", resourceName)
-			return false
-		}
-
+		// If clusterObjectSync does not exist, this indicates that the message is coming
+		// for the first time. The clusterObjectSync is created in the background instead
+		// of here, because this loop dispatches the messages of all edge nodes.
+		md.syncRecordQueue.Add(newSyncRecord("", clusterObjectSyncName, msg))
 		return true
 
 	case err != nil:
@@ -351,7 +328,6 @@ func (md *messageDispatcher) enqueueNonNamespacedResource(nodeID string, msg *be
 
 func (md *messageDispatcher) enqueueNamespacedResource(nodeID string, msg *beehivemodel.Message) bool {
 	resourceNamespace, _ := messagelayer.GetNamespace(*msg)
-	resourceName, _ := messagelayer.GetResourceName(*msg)
 	resourceUID, err := common.GetMessageUID(*msg)
 	if err != nil {
 		klog.Errorf("fail to get message UID for message: %s", msg.Header.ID)
@@ -368,45 +344,10 @@ func (md *messageDispatcher) enqueueNamespacedResource(nodeID string, msg *beehi
 		}
 
 	case err != nil && apierrors.IsNotFound(err):
-		// If objectSync is not exist, this indicates that the message is coming
-		// for the first time, We create objectSync for the resource directly.
-		objectSync := &v1alpha1.ObjectSync{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      objectSyncName,
-				Namespace: resourceNamespace,
-			},
-			Spec: v1alpha1.ObjectSyncSpec{
-				ObjectAPIVersion: util.GetMessageAPIVersion(msg),
-				ObjectKind:       util.GetMessageResourceType(msg),
-				ObjectName:       resourceName,
-			},
-		}
-
-		objectSyncStatus, err := md.reliableClient.
-			ReliablesyncsV1alpha1().
-			ObjectSyncs(resourceNamespace).
-			Create(context.Background(), objectSync, metav1.CreateOptions{})
-		if err != nil {
-			klog.ErrorS(err, "Failed to create objectSync",
-				"objectSyncName", objectSyncName,
-				"resourceNamespace", resourceNamespace,
-				"resourceName", resourceName)
-			return false
-		}
-
-		objectSyncStatus.Status.ObjectResourceVersion = "0"
-		_, err = md.reliableClient.
-			ReliablesyncsV1alpha1().
-			ObjectSyncs(resourceNamespace).
-			UpdateStatus(context.Background(), objectSyncStatus, metav1.UpdateOptions{})
-		if err != nil {
-			klog.ErrorS(err, "Failed to update objectSync",
-				"objectSyncName", objectSyncName,
-				"resourceNamespace", resourceNamespace,
-				"resourceName", resourceName)
-			return false
-		}
-
+		// If objectSync does not exist, this indicates that the message is coming
+		// for the first time. The objectSync is created in the background instead
+		// of here, because this loop dispatches the messages of all edge nodes.
+		md.syncRecordQueue.Add(newSyncRecord(resourceNamespace, objectSyncName, msg))
 		return true
 
 	case err != nil:
@@ -414,6 +355,174 @@ func (md *messageDispatcher) enqueueNamespacedResource(nodeID string, msg *beehi
 	}
 
 	return false
+}
+
+const (
+	// syncRecordWorkers is the number of goroutines that initialize sync records.
+	syncRecordWorkers = 4
+
+	// maxSyncRecordRetries is the number of retries before a sync record is
+	// dropped. The message is queued for the node regardless.
+	maxSyncRecordRetries = 8
+)
+
+// syncRecord describes the ObjectSync (Namespace is set) or ClusterObjectSync
+// (Namespace is empty) to initialize for a resource sent to an edge node for
+// the first time. It is comparable, so the workqueue deduplicates it.
+type syncRecord struct {
+	Namespace  string
+	Name       string
+	APIVersion string
+	Kind       string
+	ObjectName string
+}
+
+func newSyncRecord(namespace, name string, msg *beehivemodel.Message) syncRecord {
+	resourceName, _ := messagelayer.GetResourceName(*msg)
+	return syncRecord{
+		Namespace:  namespace,
+		Name:       name,
+		APIVersion: util.GetMessageAPIVersion(msg),
+		Kind:       util.GetMessageResourceType(msg),
+		ObjectName: resourceName,
+	}
+}
+
+func (r syncRecord) spec() v1alpha1.ObjectSyncSpec {
+	return v1alpha1.ObjectSyncSpec{
+		ObjectAPIVersion: r.APIVersion,
+		ObjectKind:       r.Kind,
+		ObjectName:       r.ObjectName,
+	}
+}
+
+func newSyncRecordQueue(rateLimiter workqueue.TypedRateLimiter[syncRecord]) workqueue.TypedRateLimitingInterface[syncRecord] {
+	return workqueue.NewTypedRateLimitingQueueWithConfig(rateLimiter,
+		workqueue.TypedRateLimitingQueueConfig[syncRecord]{Name: "cloudhub-sync-record"})
+}
+
+func defaultSyncRecordRateLimiter() workqueue.TypedRateLimiter[syncRecord] {
+	return workqueue.NewTypedItemExponentialFailureRateLimiter[syncRecord](500*time.Millisecond, time.Minute)
+}
+
+// runSyncRecordWorkers initializes sync records until stopCh is closed.
+func (md *messageDispatcher) runSyncRecordWorkers(stopCh <-chan struct{}) {
+	for i := 0; i < syncRecordWorkers; i++ {
+		go wait.Until(md.syncRecordWorker, time.Second, stopCh)
+	}
+	<-stopCh
+	md.syncRecordQueue.ShutDown()
+}
+
+func (md *messageDispatcher) syncRecordWorker() {
+	for md.processNextSyncRecord() {
+	}
+}
+
+func (md *messageDispatcher) processNextSyncRecord() bool {
+	record, quit := md.syncRecordQueue.Get()
+	if quit {
+		return false
+	}
+	defer md.syncRecordQueue.Done(record)
+
+	err := md.initSyncRecord(record)
+	switch {
+	case err == nil:
+		md.syncRecordQueue.Forget(record)
+	case md.syncRecordQueue.NumRequeues(record) < maxSyncRecordRetries:
+		klog.ErrorS(err, "Failed to init sync record, will retry",
+			"namespace", record.Namespace, "name", record.Name)
+		md.syncRecordQueue.AddRateLimited(record)
+	default:
+		klog.ErrorS(err, "Failed to init sync record, giving up",
+			"namespace", record.Namespace, "name", record.Name)
+		md.syncRecordQueue.Forget(record)
+	}
+	return true
+}
+
+func (md *messageDispatcher) initSyncRecord(record syncRecord) error {
+	if record.Namespace == "" {
+		return md.initClusterObjectSync(record)
+	}
+	return md.initObjectSync(record)
+}
+
+// initObjectSync creates the objectSync and sets its resource version to "0",
+// so that syncController resends the resource until the edge node ACKs it.
+//
+// The edge ACK (saveSuccessPoint in NodeSession) may create the objectSync or
+// record the acknowledged version at any point concurrently. An existing status
+// is never overwritten: it is either "0" already or the version the node has.
+func (md *messageDispatcher) initObjectSync(record syncRecord) error {
+	cached, err := md.objectSyncLister.ObjectSyncs(record.Namespace).Get(record.Name)
+	if err == nil && cached.Status.ObjectResourceVersion != "" {
+		return nil
+	}
+
+	objectSyncs := md.reliableClient.ReliablesyncsV1alpha1().ObjectSyncs(record.Namespace)
+	objectSync, err := objectSyncs.Create(context.Background(), &v1alpha1.ObjectSync{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      record.Name,
+			Namespace: record.Namespace,
+		},
+		Spec: record.spec(),
+	}, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		objectSync, err = objectSyncs.Get(context.Background(), record.Name, metav1.GetOptions{})
+	}
+	switch {
+	case apierrors.IsNotFound(err):
+		// The objectSync or its namespace was deleted meanwhile, nothing to track.
+		return nil
+	case err != nil:
+		return err
+	case objectSync.Status.ObjectResourceVersion != "":
+		return nil
+	}
+
+	objectSync.Status.ObjectResourceVersion = "0"
+	_, err = objectSyncs.UpdateStatus(context.Background(), objectSync, metav1.UpdateOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	// On conflict the record is retried, and the retry reads the new status.
+	return err
+}
+
+// initClusterObjectSync is initObjectSync for cluster scoped resources.
+func (md *messageDispatcher) initClusterObjectSync(record syncRecord) error {
+	cached, err := md.clusterObjectSyncLister.Get(record.Name)
+	if err == nil && cached.Status.ObjectResourceVersion != "" {
+		return nil
+	}
+
+	clusterObjectSyncs := md.reliableClient.ReliablesyncsV1alpha1().ClusterObjectSyncs()
+	clusterObjectSync, err := clusterObjectSyncs.Create(context.Background(), &v1alpha1.ClusterObjectSync{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: record.Name,
+		},
+		Spec: record.spec(),
+	}, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		clusterObjectSync, err = clusterObjectSyncs.Get(context.Background(), record.Name, metav1.GetOptions{})
+	}
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil
+	case err != nil:
+		return err
+	case clusterObjectSync.Status.ObjectResourceVersion != "":
+		return nil
+	}
+
+	clusterObjectSync.Status.ObjectResourceVersion = "0"
+	_, err = clusterObjectSyncs.UpdateStatus(context.Background(), clusterObjectSync, metav1.UpdateOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 func isDeleteMessage(msg *beehivemodel.Message) bool {
