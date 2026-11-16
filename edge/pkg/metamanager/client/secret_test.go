@@ -7,9 +7,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	api "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/kubeedge/beehive/pkg/core/model"
+	connect "github.com/kubeedge/kubeedge/edge/pkg/common/cloudconnection"
+	"github.com/kubeedge/kubeedge/edge/pkg/common/modules"
 )
 
 func TestNewSecrets(t *testing.T) {
@@ -238,4 +241,65 @@ func TestHandleSecretFromMetaManager_EmptyContent(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, result)
 	assert.Empty(t, result.Name)
+}
+
+func TestSecretsGet_NotFound(t *testing.T) {
+	notFound, err := json.Marshal(apierrors.NewNotFound(api.Resource("secret"), "test-secret"))
+	assert.NoError(t, err)
+	forbidden, err := json.Marshal(apierrors.NewForbidden(api.Resource("secret"), "test-secret", fmt.Errorf("denied")))
+	assert.NoError(t, err)
+	found, err := json.Marshal(&api.Secret{ObjectMeta: metav1.ObjectMeta{Name: "test-secret"}})
+	assert.NoError(t, err)
+
+	reply := &model.Message{Content: found}
+	var replyErr error
+	rows := []string{string(notFound)}
+	mockMeta := &MockMetaService{
+		QueryMetaFunc: func(string, string) (*[]string, error) {
+			return &rows, nil
+		},
+	}
+	mockSend := &mockSendInterface{
+		sendSyncFunc: func(*model.Message) (*model.Message, error) {
+			return reply, replyErr
+		},
+	}
+	secrets := NewSecretsWithMetaService("default", mockSend, mockMeta)
+	defer connect.SetConnected(connect.IsConnected())
+
+	connect.SetConnected(false)
+	result, err := secrets.Get("test-secret")
+	assert.Nil(t, result)
+	assert.True(t, apierrors.IsNotFound(err))
+
+	connect.SetConnected(true)
+	reply = &model.Message{Content: forbidden}
+	result, err = secrets.Get("test-secret")
+	assert.Nil(t, result)
+	assert.True(t, apierrors.IsForbidden(err))
+
+	replyErr = fmt.Errorf("timeout")
+	result, err = secrets.Get("test-secret")
+	assert.Nil(t, result)
+	assert.True(t, apierrors.IsNotFound(err))
+
+	reply, replyErr = &model.Message{Content: found}, nil
+	result, err = secrets.Get("test-secret")
+	if assert.NoError(t, err) {
+		assert.Equal(t, "test-secret", result.Name)
+	}
+
+	reply = model.NewMessage("").BuildRouter(modules.MetaManagerModuleName, "", "", model.ResponseOperation).FillBody([]string{string(found)})
+	result, err = secrets.Get("test-secret")
+	if assert.NoError(t, err) {
+		assert.Equal(t, "test-secret", result.Name)
+	}
+
+	rows = nil
+	connect.SetConnected(false)
+	reply = model.NewMessage("").BuildRouter(modules.MetaManagerModuleName, "", "", model.ResponseOperation).FillBody([]string(nil))
+	result, err = secrets.Get("test-secret")
+	if assert.NoError(t, err) {
+		assert.Empty(t, result.Name)
+	}
 }
