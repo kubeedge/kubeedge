@@ -120,6 +120,8 @@ func DecodeAnyValue(value *anypb.Any) (interface{}, error) {
 			return decodeWrapperValue(value, &wrapperspb.StringValue{})
 		case "google.protobuf.FloatValue":
 			return decodeWrapperValue(value, &wrapperspb.FloatValue{})
+		case "google.protobuf.DoubleValue":
+			return decodeWrapperValue(value, &wrapperspb.DoubleValue{})
 		case "google.protobuf.BoolValue":
 			return decodeWrapperValue(value, &wrapperspb.BoolValue{})
 		case "google.protobuf.Int64Value":
