@@ -48,13 +48,19 @@ func backupNode(commontypes.NodeTaskRequest) (event fsm.Event) {
 	backupPath := filepath.Join(common.KubeEdgeBackupPath, version.Get().String())
 	err = backup(backupPath)
 	if err != nil {
-		cleanErr := os.Remove(backupPath)
-		if cleanErr != nil {
-			klog.Warningf("clean backup path failed: %s", err.Error())
-		}
+		cleanupBackup(backupPath)
 		return
 	}
 	return event
+}
+
+// cleanupBackup removes a backup directory left by a failed backup. The backup copies
+// several files into the directory before it can fail, so the directory is usually not
+// empty, and os.Remove would leave the partial backup in place.
+func cleanupBackup(backupPath string) {
+	if err := os.RemoveAll(backupPath); err != nil {
+		klog.Warningf("clean backup path %s failed: %v", backupPath, err)
+	}
 }
 
 func backup(backupPath string) error {
