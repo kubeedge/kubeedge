@@ -17,6 +17,8 @@ limitations under the License.
 package session
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/golang/mock/gomock"
@@ -60,6 +62,47 @@ func TestDeleteSession(t *testing.T) {
 	_, exist := manager.GetSession(tf.TestNodeID)
 	if exist {
 		t.Errorf("expected session not exist but got it")
+	}
+}
+
+// TestDeleteSessionDuringReconnect races the cleanup of a node's old session against
+// AddSession for its new session, as happens when a node reconnects. Whichever runs
+// first, the new session must stay registered and be counted once.
+func TestDeleteSessionDuringReconnect(t *testing.T) {
+	client := &fake.Clientset{}
+	mockController := gomock.NewController(t)
+
+	newSession := func() *NodeSession {
+		mockConn := mockcon.NewMockConnection(mockController)
+		mockConn.EXPECT().Close().Return(nil).AnyTimes()
+		nmp := common.InitNodeMessagePool(tf.TestNodeID)
+		return NewNodeSession(tf.TestNodeID, tf.TestProjectID, mockConn, tf.KeepaliveInterval, nmp, client)
+	}
+
+	for i := 0; i < 500; i++ {
+		manager := NewSessionManager(10)
+		oldSession, reconnected := newSession(), newSession()
+		manager.AddSession(oldSession)
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			manager.DeleteSession(oldSession)
+		}()
+		go func() {
+			defer wg.Done()
+			manager.AddSession(reconnected)
+		}()
+		wg.Wait()
+
+		actual, exist := manager.GetSession(tf.TestNodeID)
+		if !exist || actual != reconnected {
+			t.Fatalf("iteration %d: the new session was removed by the cleanup of the old one", i)
+		}
+		if n := atomic.LoadInt32(&manager.NodeNumber); n != 1 {
+			t.Fatalf("iteration %d: expected 1 connected node, got %d", i, n)
+		}
 	}
 }
 
