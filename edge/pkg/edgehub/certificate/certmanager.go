@@ -95,6 +95,10 @@ func (cm *CertManager) getCurrent() (*tls.Certificate, error) {
 	if err != nil {
 		return nil, fmt.Errorf("unable to load cert/key pair: %v", err)
 	}
+	return cm.checkNode(cert)
+}
+
+func (cm *CertManager) checkNode(cert tls.Certificate) (*tls.Certificate, error) {
 	certs, err := x509.ParseCertificates(cert.Certificate[0])
 	if err != nil {
 		return nil, fmt.Errorf("unable to parse certificate data: %v", err)
@@ -128,16 +132,64 @@ func (cm *CertManager) applyCerts() error {
 	if err != nil {
 		return fmt.Errorf("failed to get edge certificate from the cloudcore, error: %v", err)
 	}
-	// save the edge.crt to the file
+	return cm.saveCertAndKey(certDER, keyDER)
+}
+
+// saveCertAndKey checks the new pair first and puts the old files back if a write fails.
+func (cm *CertManager) saveCertAndKey(certDER, keyDER []byte) error {
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: certutil.CertificateBlockType, Bytes: certDER})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: keyutil.ECPrivateKeyBlockType, Bytes: keyDER})
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err == nil {
+		_, err = cm.checkNode(pair)
+	}
+	if err != nil {
+		return fmt.Errorf("invalid certificate from the cloudcore, err: %v", err)
+	}
+
+	oldCert, err := readOldFile(cm.certFile)
+	if err != nil {
+		return fmt.Errorf("failed to read the certificate file %s, err: %v", cm.certFile, err)
+	}
+	oldKey, err := readOldFile(cm.keyFile)
+	if err != nil {
+		return fmt.Errorf("failed to read the certificate key file %s, err: %v", cm.keyFile, err)
+	}
 	if _, err := certs.WriteDERToPEMFile(cm.certFile,
 		certutil.CertificateBlockType, certDER); err != nil {
+		restoreFile(cm.certFile, oldCert)
 		return fmt.Errorf("failed to save the certificate file %s, err: %v", cm.certFile, err)
 	}
 	if _, err := certs.WriteDERToPEMFile(cm.keyFile,
 		keyutil.ECPrivateKeyBlockType, keyDER); err != nil {
+		restoreFile(cm.keyFile, oldKey)
+		restoreFile(cm.certFile, oldCert)
 		return fmt.Errorf("failed to save the certificate key file %s, err: %v", cm.keyFile, err)
 	}
 	return nil
+}
+
+func readOldFile(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	return data, err
+}
+
+// restoreFile removes the file when old is nil, as it did not exist before.
+func restoreFile(path string, old []byte) {
+	var err error
+	if old == nil {
+		if err = os.Remove(path); os.IsNotExist(err) {
+			err = nil
+		}
+	} else if current, readErr := os.ReadFile(path); readErr != nil || !bytes.Equal(current, old) {
+		err = os.WriteFile(path, old, 0600)
+	}
+	if err != nil {
+		klog.Errorf("failed to restore the file %s, err: %v", path, err)
+	}
 }
 
 // rotate starts edge certificate rotation process
@@ -206,14 +258,8 @@ func (cm *CertManager) rotateCert() (bool, error) {
 		klog.Errorf("failed to get edge certificate from CloudCore:%v", err)
 		return false, nil
 	}
-	if _, err := certs.WriteDERToPEMFile(cm.certFile,
-		certutil.CertificateBlockType, certDER); err != nil {
-		klog.Errorf("failed to save the certificate file %s, err: %v", cm.certFile, err)
-		return false, nil
-	}
-	if _, err := certs.WriteDERToPEMFile(cm.keyFile,
-		keyutil.ECPrivateKeyBlockType, keyDER); err != nil {
-		klog.Errorf("failed to save the certificate key file %s, err: %v", cm.keyFile, err)
+	if err := cm.saveCertAndKey(certDER, keyDER); err != nil {
+		klog.Error(err)
 		return false, nil
 	}
 

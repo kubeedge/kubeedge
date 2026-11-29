@@ -22,9 +22,13 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -185,4 +189,164 @@ func genFakeCerts() error {
 		}
 	}
 	return nil
+}
+
+func TestRotateCert(t *testing.T) {
+	handler := certs.GetHandler(certs.HandlerTypeX509)
+	caHandler := certs.GetCAHandler(certs.CAHandlerTypeX509)
+	caKey, err := caHandler.GenPrivateKey()
+	require.NoError(t, err)
+	ca, err := caHandler.NewSelfSigned(caKey)
+	require.NoError(t, err)
+	usages := []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+
+	var signed atomic.Int32
+	var badReply atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if badReply.Load() {
+			_, _ = w.Write([]byte("not a certificate"))
+			return
+		}
+		csr, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		cert, err := handler.SignCerts(certs.SignCertsOptionsWithCSR(csr, ca.Bytes, caKey.DER(), usages, time.Hour))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		signed.Add(1)
+		_, _ = w.Write(cert.Bytes)
+	}))
+	defer server.Close()
+
+	oldKey, err := handler.GenPrivateKey()
+	require.NoError(t, err)
+	csr, err := handler.CreateCSR(pkix.Name{CommonName: "system:node:testnode"}, oldKey, nil)
+	require.NoError(t, err)
+	oldCert, err := handler.SignCerts(certs.SignCertsOptionsWithCSR(csr.Bytes, ca.Bytes, caKey.DER(), usages, time.Hour))
+	require.NoError(t, err)
+	oldCertPEM := pem.EncodeToMemory(oldCert)
+	oldLeaf, err := x509.ParseCertificate(oldCert.Bytes)
+	require.NoError(t, err)
+
+	newCertManager := func(t *testing.T) *CertManager {
+		dir := t.TempDir()
+		cm := &CertManager{
+			NodeName: "testnode",
+			caFile:   filepath.Join(dir, "ca.crt"),
+			certFile: filepath.Join(dir, "server.crt"),
+			keyFile:  filepath.Join(dir, "server.key"),
+			certURL:  server.URL + constants.DefaultCertURL,
+			Done:     make(chan struct{}, 1),
+		}
+		serverCA := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+		require.NoError(t, os.WriteFile(cm.caFile, serverCA, 0600))
+		require.NoError(t, os.WriteFile(cm.certFile, oldCertPEM, 0600))
+		require.NoError(t, os.WriteFile(cm.keyFile, oldKey.PEM(), 0600))
+		return cm
+	}
+
+	requireOldPair := func(t *testing.T, cm *CertManager) {
+		current, err := cm.getCurrent()
+		require.NoError(t, err)
+		require.Equal(t, oldLeaf.SerialNumber, current.Leaf.SerialNumber)
+		certPEM, err := os.ReadFile(cm.certFile)
+		require.NoError(t, err)
+		require.Equal(t, oldCertPEM, certPEM)
+	}
+
+	t.Run("rotate the cert and key", func(t *testing.T) {
+		cm := newCertManager(t)
+
+		ok, err := cm.rotateCert()
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Len(t, cm.Done, 1)
+		current, err := cm.getCurrent()
+		require.NoError(t, err)
+		require.NotEqual(t, oldLeaf.SerialNumber, current.Leaf.SerialNumber)
+	})
+
+	t.Run("failed key write keeps the current cert and key", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root can write read-only files")
+		}
+		cm := newCertManager(t)
+		require.NoError(t, os.Chmod(cm.keyFile, 0400))
+		t.Cleanup(func() { _ = os.Chmod(cm.keyFile, 0600) })
+		before := signed.Load()
+
+		ok, err := cm.rotateCert()
+		require.NoError(t, err)
+		require.False(t, ok)
+		require.Equal(t, before+1, signed.Load())
+		require.Empty(t, cm.Done)
+		requireOldPair(t, cm)
+	})
+
+	t.Run("unusable cert from the cloudcore is not saved", func(t *testing.T) {
+		cm := newCertManager(t)
+		badReply.Store(true)
+		defer badReply.Store(false)
+
+		ok, err := cm.rotateCert()
+		require.NoError(t, err)
+		require.False(t, ok)
+		require.Empty(t, cm.Done)
+		requireOldPair(t, cm)
+	})
+
+	newPair := func(t *testing.T, cn string) ([]byte, []byte) {
+		key, err := handler.GenPrivateKey()
+		require.NoError(t, err)
+		csr, err := handler.CreateCSR(pkix.Name{CommonName: cn}, key, nil)
+		require.NoError(t, err)
+		cert, err := handler.SignCerts(certs.SignCertsOptionsWithCSR(csr.Bytes, ca.Bytes, caKey.DER(), usages, time.Hour))
+		require.NoError(t, err)
+		return cert.Bytes, key.DER()
+	}
+
+	t.Run("cert for another node is not saved", func(t *testing.T) {
+		cm := newCertManager(t)
+		certDER, keyDER := newPair(t, "system:node:other")
+
+		err := cm.saveCertAndKey(certDER, keyDER)
+		require.ErrorContains(t, err, "does not match node name testnode")
+		requireOldPair(t, cm)
+	})
+
+	t.Run("unreadable old cert stops before writing", func(t *testing.T) {
+		cm := newCertManager(t)
+		cm.certFile = t.TempDir()
+		certDER, keyDER := newPair(t, "system:node:testnode")
+
+		err := cm.saveCertAndKey(certDER, keyDER)
+		require.ErrorContains(t, err, "failed to read the certificate file")
+		keyPEM, err := os.ReadFile(cm.keyFile)
+		require.NoError(t, err)
+		require.Equal(t, oldKey.PEM(), keyPEM)
+	})
+
+	t.Run("failed first save removes the new cert", func(t *testing.T) {
+		if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+			t.Skip("needs directory permissions that deny writes")
+		}
+		keyDir := t.TempDir()
+		require.NoError(t, os.Chmod(keyDir, 0500))
+		t.Cleanup(func() { _ = os.Chmod(keyDir, 0700) })
+		cm := &CertManager{
+			NodeName: "testnode",
+			certFile: filepath.Join(t.TempDir(), "server.crt"),
+			keyFile:  filepath.Join(keyDir, "server.key"),
+		}
+		certDER, keyDER := newPair(t, "system:node:testnode")
+
+		err := cm.saveCertAndKey(certDER, keyDER)
+		require.ErrorContains(t, err, "failed to save the certificate key file")
+		_, err = os.Stat(cm.certFile)
+		require.True(t, os.IsNotExist(err))
+	})
 }
