@@ -18,7 +18,6 @@ package taskexecutor
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"time"
 
@@ -119,35 +118,23 @@ func checkMem() error {
 	return nil
 }
 
+// diskUsage is disk.Usage; tests replace it.
+var diskUsage = disk.Usage
+
+// checkDisk checks the usage of the root filesystem, as the v1alpha2 pre-check does.
+// Checking every mount point (disk.Partitions(true)) included read-only images such as
+// snap squashfs mounts, which always report 100% usage, and mount points that cannot be
+// read, so the check failed on nodes with plenty of free disk space.
 func checkDisk() error {
-	partitions, err := disk.Partitions(true)
+	usage, err := diskUsage("/")
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to get disk usage, err: %v", err)
 	}
-	var failed bool
-	var diskUsages = map[string]string{}
-	for _, part := range partitions {
-		usage, err := disk.Usage(part.Mountpoint)
-		if err != nil {
-			failed = true
-			diskUsages[part.Device] = err.Error()
-			continue
-		}
-		if usage.UsedPercent > MaxDiskUsage {
-			failed = true
-			diskUsages[part.Device] = fmt.Sprintf("current disk usage is %f, which exceeds the maximum allowed usage %f", usage.UsedPercent, MaxMemUsage)
-			continue
-		}
-		diskUsages[part.Device] = fmt.Sprintf("%f", usage.UsedPercent)
+	if usage.UsedPercent > MaxDiskUsage {
+		return fmt.Errorf("current disk usage is %f, which exceeds the maximum allowed usage %f",
+			usage.UsedPercent, MaxDiskUsage)
 	}
-	if !failed {
-		return nil
-	}
-	result, err := json.Marshal(diskUsages)
-	if err != nil {
-		return err
-	}
-	return errors.New(string(result))
+	return nil
 }
 
 func normalInit(types.NodeTaskRequest) fsm.Event {
