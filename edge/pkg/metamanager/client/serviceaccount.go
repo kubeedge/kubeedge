@@ -240,11 +240,12 @@ func (c *serviceAccountToken) GetServiceAccountToken(namespace string, name stri
 
 	// The refresh failed, which on an edge node usually means the cloud is
 	// unreachable. newestCachedGeneration only returns a generation that has
-	// not expired, so anything it handed back is still usable. Serving it lets
+	// not expired, and it is checked again because the refresh may have taken
+	// a while, so anything served here is still usable. Serving it lets
 	// a disconnected node keep starting pods that mount a service account
 	// token, which is the case edge autonomy exists to cover. Upstream kubelet
 	// makes the same choice in pkg/kubelet/token/token_manager.go.
-	if cacheErr != nil {
+	if cacheErr != nil || expired(cached) {
 		return nil, err
 	}
 	klog.Errorf("could not refresh token %s, serving the cached token: %v", baseKey(name, namespace, tr), err)
@@ -262,19 +263,30 @@ func handleServiceAccountTokenFromMetaDB(content []byte) (*authenticationv1.Toke
 		return nil, fmt.Errorf("serviceaccount length from meta db is %d", len(lists))
 	}
 
+	// The list holds every cached token row, not only this request's, so a
+	// cached error row is not returned as this request's error.
 	var tokenRequest authenticationv1.TokenRequest
 	err = json.Unmarshal([]byte(lists[0]), &tokenRequest)
 	if err != nil {
 		return nil, fmt.Errorf("unmarshal message to serviceaccount token from db failed, err: %v", err)
 	}
+	if tokenRequest.Status.Token == "" {
+		return nil, fmt.Errorf("serviceaccount token from meta db is empty")
+	}
 	return &tokenRequest, nil
 }
 
 func handleServiceAccountTokenFromMetaManager(content []byte) (*authenticationv1.TokenRequest, error) {
+	if err := statusErrorFrom(content); err != nil {
+		return nil, err
+	}
 	var serviceAccount authenticationv1.TokenRequest
 	err := json.Unmarshal(content, &serviceAccount)
 	if err != nil {
 		return nil, fmt.Errorf("unmarshal message to service account failed, err: %v", err)
+	}
+	if serviceAccount.Status.Token == "" {
+		return nil, fmt.Errorf("service account token from the cloud is empty")
 	}
 	return &serviceAccount, nil
 }
