@@ -54,12 +54,14 @@ func (qcc *QuicClient) Init() error {
 		return fmt.Errorf("failed to load ca file: %s", err.Error())
 	}
 	pool := x509.NewCertPool()
-	pool.AppendCertsFromPEM(caCrt)
+	if ok := pool.AppendCertsFromPEM(caCrt); !ok {
+		return fmt.Errorf("cannot parse the certificates")
+	}
 
 	tlsConfig := &tls.Config{
 		RootCAs:            pool,
 		Certificates:       []tls.Certificate{cert},
-		InsecureSkipVerify: true,
+		InsecureSkipVerify: false,
 	}
 
 	option := qclient.Options{

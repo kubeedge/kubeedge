@@ -50,7 +50,7 @@ func init() {
 func newTestQuicClient(_ string, certPath string, keyPath string, cacertPath string) *QuicClient {
 	return &QuicClient{
 		config: &QuicConfig{
-			Addr:             net.JoinHostPort("127.0.0.1", "10001"),
+			Addr:             net.JoinHostPort("localhost", "10001"),
 			CaFilePath:       cacertPath,
 			CertFilePath:     certPath,
 			KeyFilePath:      keyPath,
@@ -302,4 +302,33 @@ func TestUnInitReleasesBlockedReceive(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Receive() is still blocked after UnInit; the reader of the closed connection leaked")
 	}
+}
+
+func TestInitTLSVerification(t *testing.T) {
+	newTestServer(t)
+
+	t.Run("rejects invalid CA PEM", func(t *testing.T) {
+		badCAFile := t.TempDir() + "/bad-ca.crt"
+		if err := os.WriteFile(badCAFile, []byte("not-a-valid-pem"), 0600); err != nil {
+			t.Fatalf("failed to write bad CA file: %v", err)
+		}
+		qc := newTestQuicClient("bad-ca", "/tmp/edge.crt", "/tmp/edge.key", badCAFile)
+		if err := qc.Init(); err == nil {
+			qc.UnInit()
+			t.Fatal("expected Init() to fail with invalid CA PEM, got nil")
+		}
+	})
+
+	t.Run("rejects untrusted server certificate", func(t *testing.T) {
+		untrustedDir := t.TempDir()
+		if err := util.GenerateTestCertificate(untrustedDir+"/", "other-ca", "other-ca"); err != nil {
+			t.Fatalf("failed to generate untrusted CA cert: %v", err)
+		}
+		qc := newTestQuicClient("untrusted-ca", "/tmp/edge.crt", "/tmp/edge.key", untrustedDir+"/other-ca.crt")
+		qc.config.HandshakeTimeout = 2 * time.Second
+		if err := qc.Init(); err == nil {
+			qc.UnInit()
+			t.Fatal("expected Init() to reject untrusted server certificate, got nil")
+		}
+	})
 }
