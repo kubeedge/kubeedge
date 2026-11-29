@@ -65,7 +65,7 @@ func ConvertToString(value interface{}) (string, error) {
 		result = strconv.Itoa(it)
 	case uint:
 		it := v
-		result = strconv.Itoa(int(it))
+		result = strconv.FormatUint(uint64(it), 10)
 	case int8:
 		it := v
 		result = strconv.Itoa(int(it))
@@ -83,7 +83,7 @@ func ConvertToString(value interface{}) (string, error) {
 		result = strconv.Itoa(int(it))
 	case uint32:
 		it := v
-		result = strconv.Itoa(int(it))
+		result = strconv.FormatUint(uint64(it), 10)
 	case int64:
 		it := v
 		result = strconv.FormatInt(it, 10)
