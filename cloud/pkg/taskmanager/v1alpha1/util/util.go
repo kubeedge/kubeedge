@@ -123,11 +123,19 @@ func GetImageRepo(image string) (string, error) {
 func GetNodeName(resource string) string {
 	// task/${TaskID}/node/${NodeID}
 	s := strings.Split(resource, "/")
+	// The resource comes from an edge message and may not have that form.
+	if len(s) < 4 {
+		return ""
+	}
 	return s[3]
 }
+
 func GetTaskID(resource string) string {
 	// task/${TaskID}/node/${NodeID}
 	s := strings.Split(resource, "/")
+	if len(s) < 2 {
+		return ""
+	}
 	return s[1]
 }
 

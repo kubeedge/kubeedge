@@ -33,6 +33,8 @@ import (
 	"github.com/kubeedge/kubeedge/cloud/pkg/cloudhub/common"
 	tf "github.com/kubeedge/kubeedge/cloud/pkg/cloudhub/common/testing"
 	"github.com/kubeedge/kubeedge/cloud/pkg/cloudhub/session"
+	taskutil "github.com/kubeedge/kubeedge/cloud/pkg/taskmanager/v1alpha1/util"
+	taskmsg "github.com/kubeedge/kubeedge/pkg/nodetask/message"
 	mockcon "github.com/kubeedge/kubeedge/pkg/viaduct/pkg/conn/testing"
 )
 
@@ -403,5 +405,36 @@ func TestDeleteNodeMessagePool(t *testing.T) {
 	_, exist := dispatcher.NodeMessagePools.Load(tf.TestNodeID)
 	if exist {
 		t.Errorf("expected pool not exist but got it")
+	}
+}
+
+func TestIsTaskStatusOfNode(t *testing.T) {
+	const node = "edge-node-1"
+	tests := []struct {
+		name      string
+		operation string
+		resource  string
+		expected  bool
+	}{
+		{name: "upgrade status of the sending node", operation: taskutil.TaskUpgrade,
+			resource: "upgrade/job-1/node/edge-node-1", expected: true},
+		{name: "prepull status of the sending node", operation: taskutil.TaskPrePull,
+			resource: "prepull/job-1/node/edge-node-1", expected: true},
+		{name: "upgrade status of another node", operation: taskutil.TaskUpgrade,
+			resource: "upgrade/job-1/node/edge-node-2", expected: false},
+		{name: "prepull status of another node", operation: taskutil.TaskPrePull,
+			resource: "prepull/job-1/node/edge-node-2", expected: false},
+		{name: "resource without a node", operation: taskutil.TaskUpgrade,
+			resource: "upgrade", expected: false},
+		{name: "v1alpha2 node action status is not checked", operation: taskmsg.OperationUpdateNodeActionStatus,
+			resource: "any/resource", expected: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			msg := beehivemodel.NewMessage("").SetResourceOperation(tt.resource, tt.operation)
+			if got := isTaskStatusOfNode(msg, node); got != tt.expected {
+				t.Errorf("isTaskStatusOfNode(%q, %q) = %v, want %v", tt.resource, node, got, tt.expected)
+			}
+		})
 	}
 }
