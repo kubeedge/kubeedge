@@ -109,17 +109,23 @@ func sendEvents(nodeName string, sync *v1alpha1.ObjectSync, resourceType string,
 // unstructured, so the update would be dropped by MetaServer. The GVK is set on
 // a copy to leave the shared informer cache untouched.
 func withTypeMeta(obj interface{}, sync *v1alpha1.ObjectSync) interface{} {
+	return withSpecTypeMeta(obj, sync.Name, sync.Spec)
+}
+
+// withSpecTypeMeta returns a copy of obj with apiVersion/kind populated from spec
+// when obj is a runtime.Object whose TypeMeta is currently empty.
+func withSpecTypeMeta(obj interface{}, syncName string, spec v1alpha1.ObjectSyncSpec) interface{} {
 	runtimeObj, ok := obj.(runtime.Object)
-	if !ok || runtimeObj.GetObjectKind().GroupVersionKind().Kind != "" || sync.Spec.ObjectKind == "" {
+	if !ok || runtimeObj.GetObjectKind().GroupVersionKind().Kind != "" || spec.ObjectKind == "" {
 		return obj
 	}
-	gv, err := schema.ParseGroupVersion(sync.Spec.ObjectAPIVersion)
+	gv, err := schema.ParseGroupVersion(spec.ObjectAPIVersion)
 	if err != nil {
-		klog.Warningf("failed to parse apiVersion %q of objectsync %s: %v", sync.Spec.ObjectAPIVersion, sync.Name, err)
+		klog.Warningf("failed to parse apiVersion %q of sync %s: %v", spec.ObjectAPIVersion, syncName, err)
 		return obj
 	}
 	ret := runtimeObj.DeepCopyObject()
-	ret.GetObjectKind().SetGroupVersionKind(gv.WithKind(sync.Spec.ObjectKind))
+	ret.GetObjectKind().SetGroupVersionKind(gv.WithKind(spec.ObjectKind))
 	return ret
 }
 

@@ -429,6 +429,73 @@ func TestSendClusterObjectSyncEventDirect(t *testing.T) {
 	assert.True(t, sendCalled, "Send should have been called")
 }
 
+func TestSendClusterObjectSyncEventSetsTypeMeta(t *testing.T) {
+	backup := setupTest()
+	defer backup.restore()
+
+	compareResourceVersionFunc = func(rv1, rv2 string) int {
+		if rv1 == "20" && rv2 == "10" {
+			return 1
+		}
+		return 0
+	}
+
+	t.Run("sets TypeMeta on deep copy for cached object without mutating original", func(t *testing.T) {
+		var sentContent interface{}
+		sendCalled := false
+
+		buildEdgeControllerMessageFunc = func(nodeID, namespace, resource, resourceID string, operation string, content interface{}) *model.Message {
+			sentContent = content
+			return &model.Message{}
+		}
+		sendToEdge = func(module string, msg model.Message) {
+			sendCalled = true
+		}
+
+		cachedObj := &unstructured.Unstructured{
+			Object: map[string]interface{}{
+				"metadata": map[string]interface{}{
+					"name":            "my-cluster-cr",
+					"resourceVersion": "20",
+				},
+			},
+		}
+		sync := createTestSync("node1-myclustercr-1", "my-cluster-cr", "MyClusterCR", "example.io/v1alpha1", "10")
+
+		sendClusterObjectSyncEvent("node1", sync, "myclustercr", "20", cachedObj)
+
+		assert.True(t, sendCalled, "sendToEdge should have been called")
+		runtimeContent, ok := sentContent.(runtime.Object)
+		assert.True(t, ok, "sent content should be a runtime.Object")
+		assert.Equal(t, schema.GroupVersionKind{
+			Group:   "example.io",
+			Version: "v1alpha1",
+			Kind:    "MyClusterCR",
+		}, runtimeContent.GetObjectKind().GroupVersionKind())
+		assert.Equal(t, schema.GroupVersionKind{}, cachedObj.GetObjectKind().GroupVersionKind(), "original cached object must not be mutated")
+	})
+
+	t.Run("does not panic on non-runtime.Object input", func(t *testing.T) {
+		var sentContent interface{}
+		sendCalled := false
+
+		buildEdgeControllerMessageFunc = func(nodeID, namespace, resource, resourceID string, operation string, content interface{}) *model.Message {
+			sentContent = content
+			return &model.Message{}
+		}
+		sendToEdge = func(module string, msg model.Message) {
+			sendCalled = true
+		}
+
+		sync := createTestSync("node1-pod-1", "test-pod", "Pod", "v1", "10")
+		assert.NotPanics(t, func() {
+			sendClusterObjectSyncEvent("node1", sync, "pod", "20", "non-runtime-object")
+		})
+		assert.True(t, sendCalled)
+		assert.Equal(t, "non-runtime-object", sentContent)
+	})
+}
+
 func TestDeleteClusterObjectSyncFunc(t *testing.T) {
 	backup := setupTest()
 	defer backup.restore()
