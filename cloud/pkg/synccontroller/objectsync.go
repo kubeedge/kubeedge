@@ -90,6 +90,11 @@ func (sctl *SyncController) gcOrphanedObjectSync(sync *v1alpha1.ObjectSync) {
 
 func sendEvents(nodeName string, sync *v1alpha1.ObjectSync, resourceType string,
 	objectResourceVersion string, obj interface{}) {
+	runtimeObj := obj.(runtime.Object)
+	if err := util.SetMetaType(runtimeObj); err != nil {
+		klog.Warningf("failed to set metatype :%v", err)
+	}
+
 	if sync.Status.ObjectResourceVersion == "" {
 		klog.Errorf("The ObjectResourceVersion is empty in status of objectsync: %s", sync.Name)
 		return
