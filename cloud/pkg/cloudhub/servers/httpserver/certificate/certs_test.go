@@ -1,15 +1,19 @@
 package certificate
 
 import (
+	"bytes"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"flag"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
+	"k8s.io/klog/v2"
 
 	hubconfig "github.com/kubeedge/kubeedge/cloud/pkg/cloudhub/config"
 	"github.com/kubeedge/kubeedge/pkg/security/certs"
@@ -117,4 +121,36 @@ func TestVerifyAuthorization(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestVerifyAuthorizationDoesNotLogToken(t *testing.T) {
+	const cakey = `MHcCAQEEIJQgy45Hw91mXm3pRXwxwDg4BgR4DY1UvHlzm/JXr9K6oAoGCCqGSM49AwEHoUQDQgAEq4Rd11aJ/FXEYBE2YCUMjRZVpqytxDBq2anuzokPculGaTrSDiRy1IKukPhlg34bq7J6wqkF0cmFUvcTjtReqw==`
+	cakeyDer, err := base64.StdEncoding.DecodeString(cakey)
+	require.NoError(t, err)
+	hubconfig.Config.CaKey = cakeyDer
+
+	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(1 * time.Minute)),
+	})
+	signedToken, err := tok.SignedString(cakeyDer)
+	require.NoError(t, err)
+
+	var buf bytes.Buffer
+	var fs flag.FlagSet
+	klog.InitFlags(&fs)
+	require.NoError(t, fs.Set("v", "4"))
+	klog.LogToStderr(false)
+	klog.SetOutput(&buf)
+	defer func() {
+		klog.Flush()
+		klog.SetOutput(os.Stderr)
+		klog.LogToStderr(true)
+	}()
+
+	code, err := verifyAuthorization("Bearer " + signedToken)
+	klog.Flush()
+
+	require.Equal(t, http.StatusOK, code)
+	require.NoError(t, err)
+	require.NotContains(t, buf.String(), signedToken)
 }
