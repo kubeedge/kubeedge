@@ -385,6 +385,10 @@ func (e *edged) handlePod(op string, content []byte, updatesChan chan<- interfac
 		return err
 	}
 
+	if op == model.DeleteOperation {
+		e.dropHeldUpdates(&pod)
+	}
+
 	// When the edge node is offline and the pod in the node is deleted forcefully,
 	// and then we make the node online, We do not have the pod full information
 	// because the pod is deleted from the kube apiServer, then the syncController
@@ -428,6 +432,29 @@ func (e *edged) handlePod(op string, content []byte, updatesChan chan<- interfac
 	}
 
 	return nil
+}
+
+// dropHeldUpdates forgets the held updates of a deleted pod, so that unholding a later pod
+// with the same namespace and name doesn't replay the deleted one to kubelet. Updates held for
+// another pod of that name (a different UID) are kept.
+func (e *edged) dropHeldUpdates(pod *v1.Pod) {
+	key := fmt.Sprintf("%s/%s", pod.Namespace, pod.Name)
+	updates, exists := e.heldPodUpdates[key]
+	if !exists {
+		return
+	}
+
+	kept := make([]kubelettypes.PodUpdate, 0, len(updates))
+	for _, update := range updates {
+		if pod.UID != "" && len(update.Pods) > 0 && update.Pods[0].UID != pod.UID {
+			kept = append(kept, update)
+		}
+	}
+	if len(kept) == 0 {
+		delete(e.heldPodUpdates, key)
+		return
+	}
+	e.heldPodUpdates[key] = kept
 }
 
 func (e *edged) holdUpgrade(pod *v1.Pod) (bool, error) {
