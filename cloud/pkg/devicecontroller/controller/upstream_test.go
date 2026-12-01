@@ -17,11 +17,24 @@ limitations under the License.
 package controller
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 
 	"github.com/kubeedge/api/apis/devices/v1beta1"
+	crdClientset "github.com/kubeedge/api/client/clientset/versioned"
+	"github.com/kubeedge/beehive/pkg/core/model"
+	"github.com/kubeedge/kubeedge/cloud/pkg/devicecontroller/manager"
+	"github.com/kubeedge/kubeedge/cloud/pkg/devicecontroller/types"
 )
 
 func TestNewUpstreamController(t *testing.T) {
@@ -238,4 +251,145 @@ func TestFindTwinByName(t *testing.T) {
 			}
 		})
 	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+type noopMessageLayer struct{}
+
+func (noopMessageLayer) Send(model.Message) error        { return nil }
+func (noopMessageLayer) Receive() (model.Message, error) { return model.Message{}, nil }
+func (noopMessageLayer) Response(model.Message) error    { return nil }
+
+func TestConcurrentDeviceStatusAndTwinUpdates(t *testing.T) {
+	crdClient, err := crdClientset.NewForConfig(&rest.Config{
+		Host: "http://localhost",
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewBufferString("{}")),
+			}, nil
+		}),
+	})
+	require.NoError(t, err)
+
+	dc := &DownstreamController{
+		deviceManager:       &manager.DeviceManager{},
+		deviceStatusManager: &manager.DeviceStatusManager{},
+	}
+	device := &v1beta1.Device{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default",
+			Name:      "dev1",
+		},
+		Spec: v1beta1.DeviceSpec{
+			Properties: []v1beta1.DeviceProperty{
+				{Name: "temp"},
+				{Name: "humidity"},
+			},
+		},
+	}
+	dc.deviceManager.Device.Store("default/dev1", device)
+
+	initialStatus := &v1beta1.DeviceStatus{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default",
+			Name:      "dev1",
+		},
+		Status: v1beta1.DeviceStatusStatus{
+			State: "unknown",
+			Twins: []v1beta1.Twin{
+				{
+					PropertyName: "temp",
+					Reported: v1beta1.TwinProperty{
+						Value:    "0",
+						Metadata: map[string]string{"type": "int"},
+					},
+				},
+				{
+					PropertyName: "humidity",
+					Reported: v1beta1.TwinProperty{
+						Value:    "0",
+						Metadata: map[string]string{"type": "int"},
+					},
+				},
+			},
+		},
+	}
+	dc.deviceStatusManager.DeviceStatus.Store("default/dev1", initialStatus)
+
+	uc := &UpstreamController{
+		crdClient:    crdClient,
+		messageLayer: noopMessageLayer{},
+		dc:           dc,
+	}
+
+	resource := fmt.Sprintf("node/edge-node/device/%s/%s/twin/edge_updated", "default", "dev1")
+	statePayload, err := json.Marshal(types.DeviceStateUpdate{
+		Device: types.Device{
+			State:          "online",
+			LastOnlineTime: "1000",
+		},
+	})
+	require.NoError(t, err)
+
+	tempVal := "25"
+	humVal := "60"
+	twinPayload, err := json.Marshal(types.DeviceTwinUpdate{
+		Twin: map[string]*types.MsgTwin{
+			"temp": {
+				Actual:   &types.TwinValue{Value: &tempVal, Metadata: &types.ValueMetadata{Timestamp: 1001}},
+				Metadata: &types.TypeMetadata{Type: "int"},
+			},
+			"humidity": {
+				Actual:   &types.TwinValue{Value: &humVal, Metadata: &types.ValueMetadata{Timestamp: 1002}},
+				Metadata: &types.TypeMetadata{Type: "int"},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	stateMsg := model.NewMessage("").BuildRouter("", "", resource, model.UpdateOperation).FillBody(statePayload)
+	twinMsg := model.NewMessage("").BuildRouter("", "", resource, model.UpdateOperation).FillBody(twinPayload)
+
+	const workers = 16
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			if idx%2 == 0 {
+				uc.handleDeviceStateUpdate(*stateMsg)
+			} else {
+				uc.handleDeviceTwinUpdate(*twinMsg)
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	// Original pointer seeded into cache must remain untouched.
+	assert.Equal(t, "unknown", initialStatus.Status.State)
+	assert.Equal(t, "0", initialStatus.Status.Twins[0].Reported.Value)
+	assert.Equal(t, "0", initialStatus.Status.Twins[1].Reported.Value)
+
+	// Final cached DeviceStatus must preserve both state and twin updates.
+	val, exists := dc.deviceStatusManager.DeviceStatus.Load("default/dev1")
+	require.True(t, exists)
+	finalStatus := val.(*v1beta1.DeviceStatus)
+	assert.Equal(t, "online", finalStatus.Status.State)
+	assert.Equal(t, "1000", finalStatus.Status.LastOnlineTime)
+	byName := make(map[string]string, len(finalStatus.Status.Twins))
+	for _, twin := range finalStatus.Status.Twins {
+		byName[twin.PropertyName] = twin.Reported.Value
+	}
+	assert.Equal(t, "25", byName["temp"])
+	assert.Equal(t, "60", byName["humidity"])
 }

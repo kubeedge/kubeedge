@@ -181,7 +181,7 @@ func (dc *DownstreamController) getOrCreateDeviceStatusForDevice(device *v1beta1
 	deviceId := util.GetResourceID(device.Namespace, device.Name)
 	if val, exists := dc.deviceStatusManager.DeviceStatus.Load(deviceId); exists {
 		if deviceStatus, ok := val.(*v1beta1.DeviceStatus); ok {
-			return deviceStatus, nil
+			return deviceStatus.DeepCopy(), nil
 		}
 	}
 
@@ -460,7 +460,7 @@ func (dc *DownstreamController) syncDeviceStatus() {
 // deviceStatusAdded is function to process addition of new deviceStatus in apiserver
 func (dc *DownstreamController) deviceStatusAdded(deviceStatus *v1beta1.DeviceStatus) {
 	deviceStatusID := util.GetResourceID(deviceStatus.Namespace, deviceStatus.Name)
-	dc.deviceStatusManager.DeviceStatus.Store(deviceStatusID, deviceStatus)
+	dc.deviceStatusManager.DeviceStatus.Store(deviceStatusID, deviceStatus.DeepCopy())
 }
 
 // deviceStatusUpdated is function to process updated deviceStatus
@@ -476,9 +476,10 @@ func (dc *DownstreamController) deviceStatusUpdated(deviceStatus *v1beta1.Device
 		klog.Warningf("Invalid device object for deviceStatus %s/%s", deviceStatus.Namespace, deviceStatus.Name)
 		return
 	}
-	// Remove twin with changed attribute names.
-	removeTwinWithNameChanged(deviceStatus, deviceObj)
-	dc.deviceStatusManager.DeviceStatus.Store(deviceStatusID, deviceStatus)
+	// Copy before filtering so we never mutate the informer cache object or aliased map entries.
+	deviceStatusCopy := deviceStatus.DeepCopy()
+	removeTwinWithNameChanged(deviceStatusCopy, deviceObj)
+	dc.deviceStatusManager.DeviceStatus.Store(deviceStatusID, deviceStatusCopy)
 }
 
 // deviceStatusDeleted is function to process deleted deviceStatus
