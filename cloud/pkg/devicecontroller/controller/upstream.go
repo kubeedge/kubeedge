@@ -19,7 +19,9 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"hash/fnv"
 	"strconv"
+	"sync"
 
 	"k8s.io/klog/v2"
 
@@ -73,6 +75,16 @@ type UpstreamController struct {
 	deviceStatesChan chan model.Message
 	// downstream controller to update device status in cache
 	dc *DownstreamController
+	// deviceLocks serializes cache and patch updates per device ID across workers
+	deviceLocks [64]sync.Mutex
+}
+
+func (uc *UpstreamController) lockDevice(deviceID string) func() {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(deviceID))
+	mu := &uc.deviceLocks[h.Sum32()%uint32(len(uc.deviceLocks))]
+	mu.Lock()
+	return mu.Unlock
 }
 
 // Start UpstreamController
@@ -131,183 +143,197 @@ func (uc *UpstreamController) updateDeviceStatus() {
 			klog.Info("Stop updateDeviceStatus")
 			return
 		case msg := <-uc.deviceStatesChan:
-			klog.Infof("Message: %s, operation is: %s, and resource is: %s", msg.GetID(), msg.GetOperation(), msg.GetResource())
-			msgState, err := uc.unmarshalDeviceStatesMessage(msg)
-			if err != nil {
-				klog.Warningf("Unmarshall failed due to error %v", err)
-				continue
-			}
-			deviceID, err := messagelayer.GetDeviceID(msg.GetResource())
-			if err != nil {
-				klog.Warning("Failed to get device id")
-				continue
-			}
-
-			device, ok := uc.dc.deviceManager.Device.Load(deviceID)
-			if !ok {
-				klog.Warningf("Device %s does not exist in upstream controller", deviceID)
-				continue
-			}
-			cacheDevice, ok := device.(*v1beta1.Device)
-			if !ok {
-				klog.Warning("Failed to assert to CacheDevice type")
-				continue
-			}
-
-			cachedDeviceStatus, err := uc.dc.getOrCreateDeviceStatusForDevice(cacheDevice)
-			if err != nil {
-				klog.Warningf("Failed to ensure device status for device %s", deviceID)
-				continue
-			}
-
-			// Store the status in cache so that when update is received by informer
-			cachedDeviceStatus.Status.State = msgState.Device.State
-			cachedDeviceStatus.Status.LastOnlineTime = msgState.Device.LastOnlineTime
-			uc.dc.deviceStatusManager.DeviceStatus.Store(deviceID, cachedDeviceStatus)
-
-			deviceStatusPatch := &DeviceStatusCRDPatch{
-				Status: DeviceStatusStatusPatch{
-					State:          cachedDeviceStatus.Status.State,
-					LastOnlineTime: cachedDeviceStatus.Status.LastOnlineTime,
-				},
-			}
-
-			body, err := json.Marshal(deviceStatusPatch)
-			if err != nil {
-				klog.Errorf("Failed to marshal device states %v", cachedDeviceStatus.Status)
-				continue
-			}
-			err = uc.crdClient.DevicesV1beta1().RESTClient().Patch(MergePatchType).Namespace(cachedDeviceStatus.Namespace).Resource(ResourceTypeDeviceStatuses).Name(cachedDeviceStatus.Name).Body(body).Do(context.Background()).Error()
-			if err != nil {
-				klog.Errorf("Failed to patch device states %v of device %v in namespace %v, err: %v", cachedDeviceStatus,
-					deviceID, cachedDeviceStatus.Namespace, err)
-				continue
-			}
-
-			//send confirm message to edge twin
-			resMsg := model.NewMessage(msg.GetID())
-			nodeID, err := messagelayer.GetNodeID(msg)
-			if err != nil {
-				klog.Warningf("Message: %s process failure, get node id failed with error: %s", msg.GetID(), err)
-				continue
-			}
-			resource, err := messagelayer.BuildResourceForDevice(nodeID, "twin", "")
-			if err != nil {
-				klog.Warningf("Message: %s process failure, build message resource failed with error: %s", msg.GetID(), err)
-				continue
-			}
-			resMsg.BuildRouter(modules.DeviceControllerModuleName, constants.GroupTwin, resource, model.ResponseOperation)
-			resMsg.Content = commonconst.MessageSuccessfulContent
-			err = uc.messageLayer.Response(*resMsg)
-			if err != nil {
-				klog.Warningf("Message: %s process failure, response failed with error: %s", msg.GetID(), err)
-				continue
-			}
-			klog.Infof("Message: %s process successfully", msg.GetID())
+			uc.handleDeviceStateUpdate(msg)
 		case msg := <-uc.deviceTwinsChan:
-			klog.Infof("Message: %s, operation is: %s, and resource is: %s", msg.GetID(), msg.GetOperation(), msg.GetResource())
-			msgTwin, err := uc.unmarshalDeviceStatusMessage(msg)
-			if err != nil {
-				klog.Warningf("Unmarshall failed due to error %v", err)
-				continue
-			}
-			deviceID, err := messagelayer.GetDeviceID(msg.GetResource())
-			if err != nil {
-				klog.Warning("Failed to get device id")
-				continue
-			}
-
-			device, ok := uc.dc.deviceManager.Device.Load(deviceID)
-			if !ok {
-				klog.Warningf("Device %s does not exist in downstream controller", deviceID)
-				continue
-			}
-			cacheDevice, ok := device.(*v1beta1.Device)
-			if !ok {
-				klog.Warning("Failed to assert to CacheDevice type")
-				continue
-			}
-
-			cachedDeviceStatus, err := uc.dc.getOrCreateDeviceStatusForDevice(cacheDevice)
-			if err != nil {
-				klog.Warningf("Failed to ensure device status for device %s", deviceID)
-				continue
-			}
-
-			deviceStatus := &DeviceStatus{Status: cachedDeviceStatus.Status}
-			for twinName, twin := range msgTwin.Twin {
-				deviceTwin := findOrCreateTwinByName(twinName, cacheDevice.Spec.Properties, deviceStatus)
-				if deviceTwin != nil {
-					if twin.Actual != nil && twin.Actual.Value != nil {
-						reported := v1beta1.TwinProperty{}
-						reported.Value = *twin.Actual.Value
-						reported.Metadata = make(map[string]string)
-						if twin.Actual.Metadata != nil {
-							reported.Metadata["timestamp"] = strconv.FormatInt(twin.Actual.Metadata.Timestamp, 10)
-						}
-						if twin.Metadata != nil {
-							reported.Metadata["type"] = twin.Metadata.Type
-						}
-						deviceTwin.Reported = reported
-					}
-
-					if twin.Expected != nil && twin.Expected.Value != nil {
-						observedDesired := v1beta1.TwinProperty{}
-						observedDesired.Value = *twin.Expected.Value
-						observedDesired.Metadata = make(map[string]string)
-						if twin.Expected.Metadata != nil {
-							observedDesired.Metadata["timestamp"] = strconv.FormatInt(twin.Expected.Metadata.Timestamp, 10)
-						}
-						if twin.Metadata != nil {
-							observedDesired.Metadata["type"] = twin.Metadata.Type
-						}
-						deviceTwin.ObservedDesired = observedDesired
-					}
-				}
-			}
-
-			// Store the status in cache so that when update is received by informer
-			cachedDeviceStatus.Status.Twins = deviceStatus.Status.Twins
-			uc.dc.deviceStatusManager.DeviceStatus.Store(deviceID, cachedDeviceStatus)
-
-			DeviceStatusPatch := &DeviceStatusCRDPatch{
-				Status: DeviceStatusStatusPatch{
-					Twins: deviceStatus.Status.Twins,
-				},
-			}
-
-			body, err := json.Marshal(DeviceStatusPatch)
-			if err != nil {
-				klog.Errorf("Failed to marshal device status %v", deviceStatus)
-				continue
-			}
-			err = uc.crdClient.DevicesV1beta1().RESTClient().Patch(MergePatchType).Namespace(cacheDevice.Namespace).Resource(ResourceTypeDeviceStatuses).Name(cachedDeviceStatus.Name).Body(body).Do(utilcontext.FromMessage(context.Background(), msg)).Error()
-			if err != nil {
-				klog.Errorf("Failed to patch device status %v of device %v in namespace %v, err: %v", deviceStatus, deviceID, cacheDevice.Namespace, err)
-				continue
-			}
-			//send confirm message to edge twin
-			resMsg := model.NewMessage(msg.GetID())
-			nodeID, err := messagelayer.GetNodeID(msg)
-			if err != nil {
-				klog.Warningf("Message: %s process failure, get node id failed with error: %s", msg.GetID(), err)
-				continue
-			}
-			resource, err := messagelayer.BuildResourceForDevice(nodeID, "twin", "")
-			if err != nil {
-				klog.Warningf("Message: %s process failure, build message resource failed with error: %s", msg.GetID(), err)
-				continue
-			}
-			resMsg.BuildRouter(modules.DeviceControllerModuleName, constants.GroupTwin, resource, model.ResponseOperation)
-			resMsg.Content = commonconst.MessageSuccessfulContent
-			err = uc.messageLayer.Response(*resMsg)
-			if err != nil {
-				klog.Warningf("Message: %s process failure, response failed with error: %s", msg.GetID(), err)
-				continue
-			}
-			klog.Infof("Message: %s process successfully", msg.GetID())
+			uc.handleDeviceTwinUpdate(msg)
 		}
 	}
+}
+
+func (uc *UpstreamController) handleDeviceStateUpdate(msg model.Message) {
+	klog.Infof("Message: %s, operation is: %s, and resource is: %s", msg.GetID(), msg.GetOperation(), msg.GetResource())
+	msgState, err := uc.unmarshalDeviceStatesMessage(msg)
+	if err != nil {
+		klog.Warningf("Unmarshall failed due to error %v", err)
+		return
+	}
+	deviceID, err := messagelayer.GetDeviceID(msg.GetResource())
+	if err != nil {
+		klog.Warning("Failed to get device id")
+		return
+	}
+
+	device, ok := uc.dc.deviceManager.Device.Load(deviceID)
+	if !ok {
+		klog.Warningf("Device %s does not exist in upstream controller", deviceID)
+		return
+	}
+	cacheDevice, ok := device.(*v1beta1.Device)
+	if !ok {
+		klog.Warning("Failed to assert to CacheDevice type")
+		return
+	}
+
+	if !uc.applyDeviceStateUpdate(deviceID, cacheDevice, msgState) {
+		return
+	}
+	uc.sendTwinResponse(msg)
+}
+
+func (uc *UpstreamController) applyDeviceStateUpdate(deviceID string, cacheDevice *v1beta1.Device, msgState *types.DeviceStateUpdate) bool {
+	unlock := uc.lockDevice(deviceID)
+	defer unlock()
+
+	cachedDeviceStatus, err := uc.dc.getOrCreateDeviceStatusForDevice(cacheDevice)
+	if err != nil {
+		klog.Warningf("Failed to ensure device status for device %s", deviceID)
+		return false
+	}
+
+	updatedStatus := cachedDeviceStatus.DeepCopy()
+	// Store the copied status in cache so that when update is received by informer
+	updatedStatus.Status.State = msgState.Device.State
+	updatedStatus.Status.LastOnlineTime = msgState.Device.LastOnlineTime
+	uc.dc.deviceStatusManager.DeviceStatus.Store(deviceID, updatedStatus)
+
+	deviceStatusPatch := &DeviceStatusCRDPatch{
+		Status: DeviceStatusStatusPatch{
+			State:          updatedStatus.Status.State,
+			LastOnlineTime: updatedStatus.Status.LastOnlineTime,
+		},
+	}
+
+	body, err := json.Marshal(deviceStatusPatch)
+	if err != nil {
+		klog.Errorf("Failed to marshal device states %v", updatedStatus.Status)
+		return false
+	}
+	err = uc.crdClient.DevicesV1beta1().RESTClient().Patch(MergePatchType).Namespace(updatedStatus.Namespace).Resource(ResourceTypeDeviceStatuses).Name(updatedStatus.Name).Body(body).Do(context.Background()).Error()
+	if err != nil {
+		klog.Errorf("Failed to patch device states %v of device %v in namespace %v, err: %v", updatedStatus,
+			deviceID, updatedStatus.Namespace, err)
+		return false
+	}
+	return true
+}
+
+func (uc *UpstreamController) handleDeviceTwinUpdate(msg model.Message) {
+	klog.Infof("Message: %s, operation is: %s, and resource is: %s", msg.GetID(), msg.GetOperation(), msg.GetResource())
+	msgTwin, err := uc.unmarshalDeviceStatusMessage(msg)
+	if err != nil {
+		klog.Warningf("Unmarshall failed due to error %v", err)
+		return
+	}
+	deviceID, err := messagelayer.GetDeviceID(msg.GetResource())
+	if err != nil {
+		klog.Warning("Failed to get device id")
+		return
+	}
+
+	device, ok := uc.dc.deviceManager.Device.Load(deviceID)
+	if !ok {
+		klog.Warningf("Device %s does not exist in downstream controller", deviceID)
+		return
+	}
+	cacheDevice, ok := device.(*v1beta1.Device)
+	if !ok {
+		klog.Warning("Failed to assert to CacheDevice type")
+		return
+	}
+
+	if !uc.applyDeviceTwinUpdate(msg, deviceID, cacheDevice, msgTwin) {
+		return
+	}
+	uc.sendTwinResponse(msg)
+}
+
+func (uc *UpstreamController) applyDeviceTwinUpdate(msg model.Message, deviceID string, cacheDevice *v1beta1.Device, msgTwin *types.DeviceTwinUpdate) bool {
+	unlock := uc.lockDevice(deviceID)
+	defer unlock()
+
+	cachedDeviceStatus, err := uc.dc.getOrCreateDeviceStatusForDevice(cacheDevice)
+	if err != nil {
+		klog.Warningf("Failed to ensure device status for device %s", deviceID)
+		return false
+	}
+
+	updatedStatus := cachedDeviceStatus.DeepCopy()
+	deviceStatus := &DeviceStatus{Status: updatedStatus.Status}
+	for twinName, twin := range msgTwin.Twin {
+		deviceTwin := findOrCreateTwinByName(twinName, cacheDevice.Spec.Properties, deviceStatus)
+		if deviceTwin != nil {
+			if twin.Actual != nil && twin.Actual.Value != nil {
+				reported := v1beta1.TwinProperty{}
+				reported.Value = *twin.Actual.Value
+				reported.Metadata = make(map[string]string)
+				if twin.Actual.Metadata != nil {
+					reported.Metadata["timestamp"] = strconv.FormatInt(twin.Actual.Metadata.Timestamp, 10)
+				}
+				if twin.Metadata != nil {
+					reported.Metadata["type"] = twin.Metadata.Type
+				}
+				deviceTwin.Reported = reported
+			}
+
+			if twin.Expected != nil && twin.Expected.Value != nil {
+				observedDesired := v1beta1.TwinProperty{}
+				observedDesired.Value = *twin.Expected.Value
+				observedDesired.Metadata = make(map[string]string)
+				if twin.Expected.Metadata != nil {
+					observedDesired.Metadata["timestamp"] = strconv.FormatInt(twin.Expected.Metadata.Timestamp, 10)
+				}
+				if twin.Metadata != nil {
+					observedDesired.Metadata["type"] = twin.Metadata.Type
+				}
+				deviceTwin.ObservedDesired = observedDesired
+			}
+		}
+	}
+
+	// Store the copied status in cache so that when update is received by informer
+	updatedStatus.Status.Twins = deviceStatus.Status.Twins
+	uc.dc.deviceStatusManager.DeviceStatus.Store(deviceID, updatedStatus)
+
+	DeviceStatusPatch := &DeviceStatusCRDPatch{
+		Status: DeviceStatusStatusPatch{
+			Twins: deviceStatus.Status.Twins,
+		},
+	}
+
+	body, err := json.Marshal(DeviceStatusPatch)
+	if err != nil {
+		klog.Errorf("Failed to marshal device status %v", deviceStatus)
+		return false
+	}
+	err = uc.crdClient.DevicesV1beta1().RESTClient().Patch(MergePatchType).Namespace(cacheDevice.Namespace).Resource(ResourceTypeDeviceStatuses).Name(updatedStatus.Name).Body(body).Do(utilcontext.FromMessage(context.Background(), msg)).Error()
+	if err != nil {
+		klog.Errorf("Failed to patch device status %v of device %v in namespace %v, err: %v", deviceStatus, deviceID, cacheDevice.Namespace, err)
+		return false
+	}
+	return true
+}
+
+func (uc *UpstreamController) sendTwinResponse(msg model.Message) {
+	//send confirm message to edge twin
+	resMsg := model.NewMessage(msg.GetID())
+	nodeID, err := messagelayer.GetNodeID(msg)
+	if err != nil {
+		klog.Warningf("Message: %s process failure, get node id failed with error: %s", msg.GetID(), err)
+		return
+	}
+	resource, err := messagelayer.BuildResourceForDevice(nodeID, "twin", "")
+	if err != nil {
+		klog.Warningf("Message: %s process failure, build message resource failed with error: %s", msg.GetID(), err)
+		return
+	}
+	resMsg.BuildRouter(modules.DeviceControllerModuleName, constants.GroupTwin, resource, model.ResponseOperation)
+	resMsg.Content = commonconst.MessageSuccessfulContent
+	err = uc.messageLayer.Response(*resMsg)
+	if err != nil {
+		klog.Warningf("Message: %s process failure, response failed with error: %s", msg.GetID(), err)
+		return
+	}
+	klog.Infof("Message: %s process successfully", msg.GetID())
 }
 
 func (uc *UpstreamController) unmarshalDeviceStatusMessage(msg model.Message) (*types.DeviceTwinUpdate, error) {
