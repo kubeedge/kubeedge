@@ -35,6 +35,11 @@ func SetMetaType(obj runtime.Object) error {
 		return err
 	}
 	gvk := kinds[0]
+	// Callers pass informer-cache objects that other goroutines read, so write only on a change:
+	// an Unstructured always has its kind already, and writing it again races on its map.
+	if obj.GetObjectKind().GroupVersionKind() == gvk {
+		return nil
+	}
 	obj.GetObjectKind().SetGroupVersionKind(gvk)
 	klog.V(6).Infof("[metaserver]successfully set MetaType for obj %v, %+v", obj.GetObjectKind(), accessor.GetName())
 	return nil
