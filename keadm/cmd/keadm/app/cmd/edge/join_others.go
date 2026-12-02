@@ -210,13 +210,8 @@ func join(opt *common.JoinOptions, step *common.Step) error {
 	}
 
 	step.Printf("Generate systemd service file")
-	extSystem, err := extsystem.GetExtSystem()
-	if err != nil {
-		return fmt.Errorf("failed to get ext system, err: %v", err)
-	}
-	binpath := filepath.Join(constants.KubeEdgeUsrBinPath, constants.KubeEdgeBinaryName)
-	if err := extSystem.ServiceCreate(constants.KubeEdgeBinaryName, binpath, nil, nil); err != nil {
-		return fmt.Errorf("failed to create edgecore systemd service, err: %v", err)
+	if err := createEdgeCoreService(); err != nil {
+		return err
 	}
 
 	// write token to bootstrap configure file
@@ -239,7 +234,7 @@ func join(opt *common.JoinOptions, step *common.Step) error {
 	// wait for edgecore start successfully using specified token
 	// if edgecore start, it will get ca/certs from cloud
 	// if ca/certs generated, we can remove bootstrap file
-	err = wait.Poll(10*time.Second, 300*time.Second, func() (bool, error) {
+	err := wait.Poll(10*time.Second, 300*time.Second, func() (bool, error) {
 		if files.FileExists(edgeCoreConfig.Modules.EdgeHub.TLSCAFile) &&
 			files.FileExists(edgeCoreConfig.Modules.EdgeHub.TLSCertFile) &&
 			files.FileExists(edgeCoreConfig.Modules.EdgeHub.TLSPrivateKeyFile) {
@@ -253,6 +248,22 @@ func join(opt *common.JoinOptions, step *common.Step) error {
 	}
 	step.Printf("Install Complete!")
 	return err
+}
+
+func createEdgeCoreService() error {
+	extSystem, err := extsystem.GetExtSystem()
+	if err != nil {
+		if util.HasSystemd() {
+			return fmt.Errorf("failed to get ext system, err: %v", err)
+		}
+		klog.Warningf("Skip creating the edgecore service, err: %v", err)
+		return nil
+	}
+	binpath := filepath.Join(constants.KubeEdgeUsrBinPath, constants.KubeEdgeBinaryName)
+	if err := extSystem.ServiceCreate(constants.KubeEdgeBinaryName, binpath, nil, nil); err != nil {
+		return fmt.Errorf("failed to create edgecore systemd service, err: %v", err)
+	}
+	return nil
 }
 
 func pullAndCopyResources(opt *common.JoinOptions, step *common.Step) error {
