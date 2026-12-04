@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	kjson "k8s.io/apimachinery/pkg/util/json"
@@ -142,6 +143,47 @@ func (s *imitator) DeleteObj(_ context.Context, obj runtime.Object) error {
 	}
 	err = s.Delete(context.TODO(), key)
 	return err
+}
+
+// DeleteGone removes the row of obj, the stored object, once the cloud has answered that it is
+// gone, and tells the watches as a delivered DELETE does. Nothing else removes the row of an object
+// no watch on this node covers. A row that now holds another object (UID) stays.
+func (s *imitator) DeleteGone(obj runtime.Object) {
+	accessor, err := meta.Accessor(obj)
+	if err != nil {
+		return
+	}
+	key, err := metaserver.KeyFuncObj(obj)
+	if err != nil {
+		return
+	}
+	if !s.deleteKeyUID(key, string(accessor.GetUID())) {
+		return
+	}
+	watchhook.Trigger(watch.Event{Type: watch.Deleted, Object: obj})
+}
+
+// deleteKeyUID deletes the row under key unless it holds an object with a UID other than uid,
+// and reports whether it deleted a row.
+func (s *imitator) deleteKeyUID(key, uid string) bool {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	svc := dbclient.NewMetaV2Service()
+	row, err := svc.GetByKey(key)
+	if err != nil {
+		return false
+	}
+	stored := new(unstructured.Unstructured)
+	if err := runtime.DecodeInto(s.codec, []byte(row.Value), stored); err == nil && uid != "" &&
+		stored.GetUID() != "" && string(stored.GetUID()) != uid {
+		klog.V(2).Infof("[imitator] keep %s: the stored object is not uid %s", key, uid)
+		return false
+	}
+	if err := svc.DeleteByKey(key); err != nil {
+		klog.Errorf("[imitator] delete %s error: %v", key, err)
+		return false
+	}
+	return true
 }
 
 func (s *imitator) Get(_ context.Context, key string) (Resp, error) {
