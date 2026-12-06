@@ -162,7 +162,6 @@ Usage:
   keadm debug collect [flags]
 
 Examples:
-keadm debug collect --path .
 
 # Collect all items and specified the output directory path
 keadm debug collect --output-path .
