@@ -922,6 +922,55 @@ func TestObtainImageValue(t *testing.T) {
 			expectedImage: "",
 			expectError:   true,
 		},
+		{
+			name: "array index out of range",
+			rawObj: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"spec": map[string]interface{}{
+						"containers": []interface{}{
+							map[string]interface{}{
+								"image": "nginx:1.14.2",
+							},
+						},
+					},
+				},
+			},
+			predicatePath: "/spec/containers/1/image",
+			expectedImage: "",
+			expectError:   true,
+		},
+		{
+			name: "negative array index",
+			rawObj: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"spec": map[string]interface{}{
+						"containers": []interface{}{
+							map[string]interface{}{
+								"image": "nginx:1.14.2",
+							},
+						},
+					},
+				},
+			},
+			predicatePath: "/spec/containers/-1/image",
+			expectedImage: "",
+			expectError:   true,
+		},
+		{
+			name: "array element is not an object",
+			rawObj: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"spec": map[string]interface{}{
+						"containers": []interface{}{
+							"nginx:1.14.2",
+						},
+					},
+				},
+			},
+			predicatePath: "/spec/containers/0/image",
+			expectedImage: "",
+			expectError:   true,
+		},
 	}
 
 	for _, tc := range testCases {
