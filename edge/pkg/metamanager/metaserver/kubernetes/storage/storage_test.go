@@ -500,6 +500,24 @@ func TestREST_Logs(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name: "test container not found",
+			cases: testCase{
+				logsInfo: common.LogsInfo{
+					Namespace:     "default",
+					PodName:       "pod-name",
+					ContainerName: "other-container",
+				},
+				isEdgedEnabled:         true,
+				isRemoteRuntimeService: true,
+				expectedLogsResponse: &types.LogsResponse{
+					ErrMessages: []string{"not found container other-container in pod:\"/default/pod-name\""},
+					LogMessages: []string{},
+				},
+				expectedHTTPResponseNil: true,
+			},
+			wantErr: true,
+		},
+		{
 			name: "test restful request failed",
 			cases: testCase{
 				logsInfo: common.LogsInfo{
@@ -523,6 +541,24 @@ func TestREST_Logs(t *testing.T) {
 				logsInfo: common.LogsInfo{
 					Namespace: "default",
 					PodName:   "pod-name",
+				},
+				isEdgedEnabled:         true,
+				isRemoteRuntimeService: true,
+				expectedLogsResponse: &types.LogsResponse{
+					ErrMessages: []string{},
+					LogMessages: []string{},
+				},
+				expectedHTTPResponseNil: false,
+			},
+			wantErr: false,
+		},
+		{
+			name: "test logs success with container name",
+			cases: testCase{
+				logsInfo: common.LogsInfo{
+					Namespace:     "default",
+					PodName:       "pod-name",
+					ContainerName: "container-name",
 				},
 				isEdgedEnabled:         true,
 				isRemoteRuntimeService: true,
