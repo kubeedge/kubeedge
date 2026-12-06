@@ -410,8 +410,22 @@ func CheckPid() error {
 	if err != nil {
 		return err
 	}
+	return checkPIDUsage(rMax, r)
+}
+
+// checkPIDUsage checks that enough PIDs are left, given the outputs of
+// CmdGetMaxProcessNum and CmdGetProcessNum.
+func checkPIDUsage(rMax, r string) error {
+	// The commands are pipelines that exit 0 even when sysctl or ps fails,
+	// so an empty or unparsable output must not be read as a count.
 	vMax, err := strconv.ParseFloat(rMax, 32)
+	if err != nil || vMax <= 0 {
+		return fmt.Errorf("failed to get the maximum number of PIDs, got %q from %q", rMax, common.CmdGetMaxProcessNum)
+	}
 	v, err := strconv.ParseFloat(r, 32)
+	if err != nil || v <= 0 {
+		return fmt.Errorf("failed to get the number of running processes, got %q from %q", r, common.CmdGetProcessNum)
+	}
 	rate := (1 - v/vMax)
 	if rate > common.AllowedValuePIDRate {
 		fmt.Printf("Maximum PIDs: %s; Running processes: %s\n", rMax, r)

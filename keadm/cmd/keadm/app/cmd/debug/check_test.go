@@ -361,3 +361,65 @@ func TestCheckRuntimeEndpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckPIDUsage(t *testing.T) {
+	tests := []struct {
+		name    string
+		maxPIDs string
+		running string
+		wantErr string
+	}{
+		{
+			name:    "enough PIDs left",
+			maxPIDs: "4194304",
+			running: "312",
+		},
+		{
+			name:    "too few PIDs left",
+			maxPIDs: "1000",
+			running: "990",
+			wantErr: "Maximum PIDs: 1000; Running processes: 990",
+		},
+		{
+			name:    "empty maximum, sysctl not found",
+			maxPIDs: "",
+			running: "312",
+			wantErr: "failed to get the maximum number of PIDs",
+		},
+		{
+			name:    "unparsable maximum",
+			maxPIDs: "unknown",
+			running: "312",
+			wantErr: "failed to get the maximum number of PIDs",
+		},
+		{
+			name:    "zero maximum",
+			maxPIDs: "0",
+			running: "312",
+			wantErr: "failed to get the maximum number of PIDs",
+		},
+		{
+			name:    "empty running count",
+			maxPIDs: "4194304",
+			running: "",
+			wantErr: "failed to get the number of running processes",
+		},
+		{
+			name:    "zero running count, ps not found",
+			maxPIDs: "4194304",
+			running: "0",
+			wantErr: "failed to get the number of running processes",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := checkPIDUsage(tt.maxPIDs, tt.running)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
