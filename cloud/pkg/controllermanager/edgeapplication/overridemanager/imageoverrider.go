@@ -144,7 +144,12 @@ func obtainImageValue(rawObj *unstructured.Unstructured, predicatePath string) (
 			if err != nil {
 				return "", fmt.Errorf("path(%s) of rawObj's is not number", pathSegments[index+1])
 			}
-			currentObj = tmpSlice[sliceIndex].(map[string]interface{})
+			if sliceIndex < 0 || sliceIndex >= int64(len(tmpSlice)) {
+				return "", fmt.Errorf("index(%d) of path(%s) is out of range, length is %d", sliceIndex, pathSegments[index], len(tmpSlice))
+			}
+			if currentObj, ok = tmpSlice[sliceIndex].(map[string]interface{}); !ok {
+				return "", fmt.Errorf("element(%d) of path(%s) is not map[string]interface{}", sliceIndex, pathSegments[index])
+			}
 			index++
 		default:
 			return "", fmt.Errorf("path(%s) of rawObj's type is not map[string]interface{} and []interface{}", pathSegments[index])
