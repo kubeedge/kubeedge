@@ -285,7 +285,7 @@ func (c *CommonResourceEventHandler) AddListener(s *SelectorListener) error {
 	// and send them all to the new listener before registering it.
 	ret, err := c.informer.Lister.List(s.selector.Label)
 	if err != nil {
-		return fmt.Errorf("failed to list: %v", err)
+		return fmt.Errorf("Failed to list: %v", err)
 	}
 	s.sendAllObjects(ret, c)
 
