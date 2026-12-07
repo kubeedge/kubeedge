@@ -131,7 +131,6 @@ func NewCommonResourceEventHandler(
 	gvr schema.GroupVersionResource,
 	listenerManager *listenerManager,
 	layer messagelayer.MessageLayer) *CommonResourceEventHandler {
-
 	handler := &CommonResourceEventHandler{
 		listenerManager: listenerManager,
 		events:          make(chan watch.Event, 100),
@@ -139,7 +138,6 @@ func NewCommonResourceEventHandler(
 		gvr:             gvr,
 		stopCh:          make(chan struct{}),
 	}
-
 	klog.Infof("[dynamiccontroller/metaserver/resourceEventHandler] init handler for GVR=%v", gvr)
 
 	if gvr.Group == "resource.k8s.io" {
@@ -217,9 +215,7 @@ func NewCommonResourceEventHandler(
 		} else {
 			klog.Infof("[DRA-PATCH] informer cache synced for GVR=%v", gvr)
 		}
-
 		klog.Infof("[DRA-PATCH] informer started for GVR=%v", gvr)
-
 	} else {
 		// ============================================================
 		// Original path: all non-DRA resources use the shared
