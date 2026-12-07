@@ -181,7 +181,7 @@ func (eb *eventbus) pubCloudMsgToEdge() {
 			topic := fmt.Sprintf("$hw/events/node/%s/authInfo/get/result", eventconfig.Config.NodeName)
 			payload, err := json.Marshal(accessInfo.GetContent())
 			if err != nil {
-				klog.Errorf("marshal message %v error: %v", topic, err)
+				klog.Errorf("failed to marshal authInfo result for topic %s: %v", topic, err)
 				continue
 			}
 			eb.publish(topic, payload)
