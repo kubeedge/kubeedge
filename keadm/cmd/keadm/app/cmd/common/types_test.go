@@ -17,6 +17,9 @@ func TestCloudInitUpdateBaseHasSets(t *testing.T) {
 		{sets: []string{"key=value"}, want: true},
 		{sets: []string{"key=value=1"}, want: true},
 		{sets: []string{"key2=value"}, want: false},
+		{sets: []string{"key2=value,key=value"}, want: true},
+		{sets: []string{"key2=key=value"}, want: false},
+		{sets: []string{`key2=value\,key=value`}, want: false},
 	}
 
 	for _, c := range cases {
