@@ -149,12 +149,7 @@ func delRule(namespace, name string) {
 		klog.Warningf("rule %s does not exist", ruleKey)
 		return
 	}
-	registered, ok := v.(*registeredRule)
-	if !ok {
-		klog.Errorf("rule %s has invalid type %T in cache", ruleKey, v)
-		rules.Delete(ruleKey)
-		return
-	}
+	registered := v.(*registeredRule)
 
 	registered.source.UnregisterListener()
 	klog.V(4).Infof("delRule: unregistered listener of source:%s", registered.rule.Spec.Source)
