@@ -38,43 +38,9 @@ import (
 	"github.com/kubeedge/kubeedge/pkg/util/files"
 )
 
-func AddJoinOtherFlags(cmd *cobra.Command, joinOptions *common.JoinOptions) {
+// addJoinOSFlags adds the keadm join flags that only exist on this OS.
+func addJoinOSFlags(cmd *cobra.Command, joinOptions *common.JoinOptions) {
 	flags := cmd.Flags()
-	flags.StringVar(&joinOptions.KubeEdgeVersion, common.FlagNameKubeEdgeVersion, joinOptions.KubeEdgeVersion,
-		"Use this key to download and use the required KubeEdge version")
-	flags.Lookup(common.FlagNameKubeEdgeVersion).NoOptDefVal = joinOptions.KubeEdgeVersion
-
-	flags.StringVar(&joinOptions.CertPath, common.FlagNameCertPath, joinOptions.CertPath,
-		fmt.Sprintf("The certPath used by edgecore, the default value is %s", apiconsts.DefaultCertPath))
-
-	flags.StringVarP(&joinOptions.CloudCoreIPPort, common.FlagNameCloudCoreIPPort, "e", joinOptions.CloudCoreIPPort,
-		"IP:Port address of KubeEdge CloudCore")
-
-	if err := cmd.MarkFlagRequired(common.FlagNameCloudCoreIPPort); err != nil {
-		fmt.Printf("mark flag required failed with error: %v\n", err)
-	}
-
-	flags.StringVarP(&joinOptions.EdgeNodeName, common.FlagNameEdgeNodeName, "i", joinOptions.EdgeNodeName,
-		"KubeEdge Node unique identification string, if flag not used then the command will generate a unique id on its own")
-
-	flags.StringVarP(&joinOptions.RemoteRuntimeEndpoint, common.FlagNameRemoteRuntimeEndpoint, "p", joinOptions.RemoteRuntimeEndpoint,
-		"KubeEdge Edge Node RemoteRuntimeEndpoint string.")
-
-	flags.StringVarP(&joinOptions.Token, common.FlagNameToken, "t", joinOptions.Token,
-		"Used for edge to apply for the certificate")
-
-	flags.StringVarP(&joinOptions.CertPort, common.FlagNameCertPort, "s", joinOptions.CertPort,
-		"The port where to apply for the edge certificate")
-
-	flags.StringSliceVarP(&joinOptions.Labels, common.FlagNameLabels, "l", joinOptions.Labels,
-		"Use this key to set the customized labels for node, you can input customized labels like key1=value1,key2=value2")
-
-	flags.StringVar(&joinOptions.HubProtocol, common.HubProtocol, joinOptions.HubProtocol,
-		"Use this key to decide which communication protocol the edge node adopts.")
-
-	flags.StringArrayVar(&joinOptions.Sets, common.FlagNameSet, joinOptions.Sets,
-		"Set values on the command line (can specify multiple or separate values with commas: key1=val1,key2=val2)")
-
 	flags.StringVar(&joinOptions.LogPath, "log-file", filepath.Join(apiconsts.KubeEdgeLogPath, "edgecore.log"),
 		"Use this key to set the log file path for edgecore")
 

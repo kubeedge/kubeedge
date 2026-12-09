@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
@@ -188,5 +189,41 @@ func TestSetOSEdgeCoreConfig(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantDriver, cfg.Modules.Edged.TailoredKubeletConfig.CgroupDriver)
 		})
+	}
+}
+
+func TestAddJoinOtherFlags(t *testing.T) {
+	cmd := NewEdgeJoin()
+	flags := cmd.Flags()
+
+	shorthands := map[string]string{
+		common.FlagNameCloudCoreIPPort:       "e",
+		common.FlagNameEdgeNodeName:          "i",
+		common.FlagNameRemoteRuntimeEndpoint: "p",
+		common.FlagNameToken:                 "t",
+		common.FlagNameCertPort:              "s",
+		common.FlagNameLabels:                "l",
+	}
+	for name, short := range shorthands {
+		f := flags.Lookup(name)
+		require.NotNil(t, f, "flag %s", name)
+		assert.Equal(t, short, f.Shorthand, "flag %s", name)
+	}
+	for _, name := range []string{common.FlagNameKubeEdgeVersion, common.FlagNameCertPath,
+		common.HubProtocol, common.FlagNameSet, common.FlagNameTarballPath} {
+		assert.NotNil(t, flags.Lookup(name), "flag %s", name)
+	}
+
+	required := flags.Lookup(common.FlagNameCloudCoreIPPort).Annotations[cobra.BashCompOneRequiredFlag]
+	assert.Equal(t, []string{"true"}, required)
+	assert.Equal(t, api.ProtocolTypeWS, flags.Lookup(common.HubProtocol).DefValue)
+
+	osFlags := []string{common.FlagNameCGroupDriver, common.FlagNameImageRepository,
+		common.FlagNamePreRun, common.FlagNamePostRun}
+	if runtime.GOOS == "windows" {
+		osFlags = []string{"log-file", "download-repo"}
+	}
+	for _, name := range osFlags {
+		assert.NotNil(t, flags.Lookup(name), "flag %s", name)
 	}
 }
