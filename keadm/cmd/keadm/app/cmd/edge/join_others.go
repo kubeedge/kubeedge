@@ -20,33 +20,24 @@ package edge
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"time"
 
 	"github.com/opencontainers/selinux/go-selinux"
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
-	"sigs.k8s.io/yaml"
 
 	"github.com/kubeedge/api/apis/common/constants"
 	"github.com/kubeedge/api/apis/componentconfig/edgecore/v1alpha2"
-	"github.com/kubeedge/api/apis/componentconfig/edgecore/v1alpha2/validation"
 	"github.com/kubeedge/kubeedge/keadm/cmd/keadm/app/cmd/common"
-	"github.com/kubeedge/kubeedge/keadm/cmd/keadm/app/cmd/helm"
 	"github.com/kubeedge/kubeedge/keadm/cmd/keadm/app/cmd/util"
 	"github.com/kubeedge/kubeedge/keadm/cmd/keadm/app/cmd/util/extsystem"
 	"github.com/kubeedge/kubeedge/pkg/containers"
-	pkgutil "github.com/kubeedge/kubeedge/pkg/util"
 	"github.com/kubeedge/kubeedge/pkg/util/execs"
 	"github.com/kubeedge/kubeedge/pkg/util/files"
-	"github.com/kubeedge/kubeedge/pkg/version"
-	"github.com/kubeedge/kubeedge/pkg/viaduct/pkg/api"
 )
 
 func AddJoinOtherFlags(cmd *cobra.Command, joinOptions *common.JoinOptions) {
@@ -101,100 +92,17 @@ func AddJoinOtherFlags(cmd *cobra.Command, joinOptions *common.JoinOptions) {
 		"Execute the postscript after joining the node. (for example: keadm join --post-run=./test-script.sh ...)")
 }
 
-func createEdgeConfigFiles(opt *common.JoinOptions) error {
-	configFilePath := filepath.Join(constants.KubeEdgePath, "config/edgecore.yaml")
-	_, err := os.Stat(configFilePath)
-	if err == nil || os.IsExist(err) {
-		klog.Infoln("Read existing configuration file")
-		b, err := os.ReadFile(configFilePath)
-		if err != nil {
-			return err
-		}
-		if err := yaml.Unmarshal(b, &edgeCoreConfig); err != nil {
-			return err
-		}
-	}
-	if edgeCoreConfig == nil {
-		klog.Infoln("The configuration does not exist or the parsing fails, and the default configuration is generated")
-		edgeCoreConfig = v1alpha2.NewDefaultEdgeCoreConfig()
-	}
-
-	edgeCoreConfig.EdgeCoreVersion = version.Get().String()
-	// TODO: remove this after release 1.14
-	// this is for keeping backward compatibility
-	// don't save token in configuration edgecore.yaml
-	if opt.Token != "" {
-		edgeCoreConfig.Modules.EdgeHub.Token = opt.Token
-	}
-	if opt.EdgeNodeName != "" {
-		edgeCoreConfig.Modules.Edged.HostnameOverride = opt.EdgeNodeName
-	}
-
+// setOSEdgeCoreConfig applies the join options that only exist on this OS.
+func setOSEdgeCoreConfig(opt *common.JoinOptions, cfg *v1alpha2.EdgeCoreConfig) error {
 	switch opt.CGroupDriver {
 	case v1alpha2.CGroupDriverSystemd:
-		edgeCoreConfig.Modules.Edged.TailoredKubeletConfig.CgroupDriver = v1alpha2.CGroupDriverSystemd
+		cfg.Modules.Edged.TailoredKubeletConfig.CgroupDriver = v1alpha2.CGroupDriverSystemd
 	case v1alpha2.CGroupDriverCGroupFS:
-		edgeCoreConfig.Modules.Edged.TailoredKubeletConfig.CgroupDriver = v1alpha2.CGroupDriverCGroupFS
+		cfg.Modules.Edged.TailoredKubeletConfig.CgroupDriver = v1alpha2.CGroupDriverCGroupFS
 	default:
 		return fmt.Errorf("unsupported CGroupDriver: %s", opt.CGroupDriver)
 	}
-
-	if opt.RemoteRuntimeEndpoint != "" {
-		edgeCoreConfig.Modules.Edged.TailoredKubeletConfig.ContainerRuntimeEndpoint = opt.RemoteRuntimeEndpoint
-		edgeCoreConfig.Modules.Edged.TailoredKubeletConfig.ImageServiceEndpoint = opt.RemoteRuntimeEndpoint
-	}
-
-	host, _, err := net.SplitHostPort(opt.CloudCoreIPPort)
-	if err != nil {
-		return fmt.Errorf("get current host and port failed: %v", err)
-	}
-	if opt.CertPort != "" {
-		edgeCoreConfig.Modules.EdgeHub.HTTPServer = "https://" + net.JoinHostPort(host, opt.CertPort)
-	} else {
-		edgeCoreConfig.Modules.EdgeHub.HTTPServer = "https://" + net.JoinHostPort(host, "10002")
-	}
-
-	switch opt.HubProtocol {
-	case api.ProtocolTypeQuic:
-		edgeCoreConfig.Modules.EdgeHub.Quic.Enable = true
-		edgeCoreConfig.Modules.EdgeHub.WebSocket.Enable = false
-		edgeCoreConfig.Modules.EdgeHub.Quic.Server = opt.CloudCoreIPPort
-		edgeCoreConfig.Modules.EdgeHub.WebSocket.Server = net.JoinHostPort(host, strconv.Itoa(constants.DefaultWebSocketPort))
-	case api.ProtocolTypeWS:
-		edgeCoreConfig.Modules.EdgeHub.Quic.Enable = false
-		edgeCoreConfig.Modules.EdgeHub.WebSocket.Enable = true
-		edgeCoreConfig.Modules.EdgeHub.Quic.Server = net.JoinHostPort(host, strconv.Itoa(constants.DefaultQuicPort))
-		edgeCoreConfig.Modules.EdgeHub.WebSocket.Server = opt.CloudCoreIPPort
-	default:
-		return fmt.Errorf("unsupported hub of protocol: %s", opt.HubProtocol)
-	}
-	edgeCoreConfig.Modules.EdgeStream.TunnelServer = net.JoinHostPort(host, strconv.Itoa(constants.DefaultTunnelPort))
-
-	if len(opt.Labels) > 0 {
-		edgeCoreConfig.Modules.Edged.NodeLabels = setEdgedNodeLabels(opt)
-	}
-
-	if len(opt.Sets) > 0 {
-		data, err := yaml.Marshal(edgeCoreConfig)
-		if err != nil {
-			return err
-		}
-		mergedData, err := helm.MergeSetsToBytes(data, opt.Sets)
-		if err != nil {
-			return fmt.Errorf("failed to merge sets to edgecore's config with err:%v", err)
-		}
-		edgeConfigure := &v1alpha2.EdgeCoreConfig{}
-		//Check if there are any unknown fields in the set.
-		if err := yaml.UnmarshalStrict(mergedData, edgeConfigure); err != nil {
-			return err
-		}
-		edgeCoreConfig = edgeConfigure
-	}
-
-	if errs := validation.ValidateEdgeCoreConfiguration(edgeCoreConfig); len(errs) > 0 {
-		return errors.New(pkgutil.SpliceErrors(errs.ToAggregate().Errors()))
-	}
-	return edgeCoreConfig.WriteTo(configFilePath)
+	return nil
 }
 
 func join(opt *common.JoinOptions, step *common.Step) error {
@@ -227,7 +135,7 @@ func join(opt *common.JoinOptions, step *common.Step) error {
 	defer os.Remove(constants.BootstrapFile)
 
 	step.Printf("Generate EdgeCore default configuration")
-	if err := createEdgeConfigFiles(opt); err != nil {
+	if err := createEdgeConfigFiles(opt, filepath.Join(constants.KubeEdgePath, "config/edgecore.yaml")); err != nil {
 		return fmt.Errorf("create edge config file failed: %v", err)
 	}
 
