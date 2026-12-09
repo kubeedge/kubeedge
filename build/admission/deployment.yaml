@@ -22,7 +22,7 @@ spec:
             - matchExpressions:
               - key: node-role.kubernetes.io/edge
                 operator: DoesNotExist
-      serviceAccount: kubeedge-admission
+      serviceAccountName: kubeedge-admission
       containers:
         - args:
             - --tls-cert-file=/admission.local.config/certificates/tls.crt

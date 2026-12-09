@@ -55,7 +55,6 @@ spec:
           securityContext:
             privileged: true
       restartPolicy: Always
-      serviceAccount: cloudcore
       serviceAccountName: cloudcore
       volumes:
         - name: conf
