@@ -111,10 +111,11 @@ func (dmiCache *DMICache) PutDevice(device *v1beta1.Device) {
 // GetOverriddenDevice gets an overridden device from the cache
 func (dmiCache *DMICache) GetOverriddenDevice(namespace, name string) (*v1beta1.Device, *v1beta1.DeviceModel, error) {
 	deviceID := util.GetResourceID(namespace, name)
+	// Copy under the lock: CompareDeviceSpecHasChanged updates the cached device's Status.
 	dmiCache.deviceMu.RLock()
 	device, exists := dmiCache.deviceList[deviceID]
-	dmiCache.deviceMu.RUnlock()
 	if !exists {
+		dmiCache.deviceMu.RUnlock()
 		return nil, nil, fmt.Errorf("device %s not found in cache", name)
 	}
 
@@ -125,6 +126,7 @@ func (dmiCache *DMICache) GetOverriddenDevice(namespace, name string) (*v1beta1.
 	for i := range deviceCopy.Spec.Properties {
 		deviceCopy.Spec.Properties[i].Visitors.ConfigData = deepCopyCustomizedValue(device.Spec.Properties[i].Visitors.ConfigData)
 	}
+	dmiCache.deviceMu.RUnlock()
 
 	deviceCopy, deviceModel, err := dmiCache.overrideDeviceInstanceConfig(deviceCopy)
 	if err != nil {
