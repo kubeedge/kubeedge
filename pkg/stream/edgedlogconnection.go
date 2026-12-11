@@ -108,7 +108,7 @@ func (l *EdgedLogsConnection) write2CloudStream(tunnel SafeWriteTunneler, reader
 func (l *EdgedLogsConnection) Serve(tunnel SafeWriteTunneler) error {
 	//connect edged
 	client := http.Client{}
-	req, err := http.NewRequest(http.MethodGet, l.URL.String(), nil)
+	req, err := http.NewRequest(http.MethodGet, localEdgedURL(l.URL), nil)
 	if err != nil {
 		klog.Errorf("create new logs request error %v", err)
 		return err
