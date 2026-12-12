@@ -1,7 +1,6 @@
 package app
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -172,12 +171,34 @@ func cleanupToken(config v1alpha2.EdgeCoreConfig, file string) error {
 	return os.WriteFile(file, d, 0640)
 }
 
-// environmentCheck check the environment before edgecore start
-// if Check failed,  return errors
+// environmentCheck checks the environment before edgecore starts
+// if check failed, returns error
 func environmentCheck(skipCheck bool) error {
 	if skipCheck {
 		return nil
 	}
+
+	// Support custom process list via environment variable.
+	// Default to checking for "kubelet".
+	checkProcessesRaw := []string{"kubelet"}
+	if env := os.Getenv("EDGECORE_CHECK_PROCESSES"); env != "" {
+		customProcesses := strings.Split(env, ",")
+		checkProcessesRaw = append(checkProcessesRaw, customProcesses...)
+	}
+
+	checkProcessesSet := make(map[string]struct{})
+	for _, p := range checkProcessesRaw {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			// Store lowercased version for case-insensitive check.
+			checkProcessesSet[strings.ToLower(trimmed)] = struct{}{}
+		}
+	}
+
+	// If there are no processes to check, we can return early.
+	if len(checkProcessesSet) == 0 {
+		return nil
+	}
+
 	processes, err := ps.Processes()
 	if err != nil {
 		return err
@@ -186,12 +207,13 @@ func environmentCheck(skipCheck bool) error {
 	for _, process := range processes {
 		processName, err := process.Name()
 		if err != nil {
-			// err usually can't be fixed by user, so just skip it instead of return error (we only check named process)
+			// skip processes we cannot get the name
 			continue
 		}
-		switch processName {
-		case "kubelet": // if kubelet is running, return error
-			return errors.New("kubelet should not be running on edge node when starting edgecore")
+
+		if _, exists := checkProcessesSet[strings.ToLower(processName)]; exists {
+			// Use the original process name in the error for clarity.
+			return fmt.Errorf("%s should not be running on edge node when starting edgecore", processName)
 		}
 	}
 
