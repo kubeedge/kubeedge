@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
 	klog "k8s.io/klog/v2"
@@ -153,7 +154,8 @@ func (h *configUpdateJobActionHandler) reportActionStatus(jobname, nodename, act
 		NodeName:     nodename,
 	}
 	body := taskmsg.UpstreamMessage{
-		Action: action,
+		Action:     action,
+		FinishTime: time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := resp.Error(); err != nil {
 		body.Succ = false
