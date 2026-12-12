@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/go-logr/logr"
 	"k8s.io/klog/v2"
@@ -101,6 +102,11 @@ func parseUpstreamMessage(msg model.Message,
 	if err = json.Unmarshal(data, &upmsg); err != nil {
 		err = fmt.Errorf("failed to unmarshal upstream message, err: %v", err)
 		return
+	}
+	// EdgeCore v1.23 and earlier do not set the finish time of ConfigUpdateJob actions.
+	// The timeout check needs it, so use the time the report was received.
+	if upmsg.FinishTime == "" {
+		upmsg.FinishTime = time.Now().UTC().Format(time.RFC3339)
 	}
 	// parse the message resource.
 	res = taskmsg.ParseResource(msg.GetResource())

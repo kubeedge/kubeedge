@@ -22,6 +22,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/stretchr/testify/assert"
@@ -187,5 +188,49 @@ func TestReleaseExecutorConcurrent(t *testing.T) {
 		err := releaseExecutorConcurrent(res)
 		require.NoError(t, err)
 		assert.True(t, finishTaskCalled)
+	})
+}
+
+func TestParseUpstreamMessage(t *testing.T) {
+	res := taskmsg.Resource{
+		APIVersion:   "operations.kubeedge.io/v1alpha2",
+		ResourceType: operationsv1alpha2.ResourceConfigUpdateJob,
+		JobName:      "test-job",
+		NodeName:     "node1",
+	}
+	newMessage := func(content any) model.Message {
+		return *model.NewMessage("").
+			SetResourceOperation(res.String(), taskmsg.OperationUpdateNodeActionStatus).
+			FillBody(content)
+	}
+
+	t.Run("keep the finish time reported by the edge", func(t *testing.T) {
+		finishTime := "2026-01-02T03:04:05Z"
+		upmsg, gotRes, err := parseUpstreamMessage(newMessage(taskmsg.UpstreamMessage{
+			Action:     string(operationsv1alpha2.ConfigUpdateJobActionCheck),
+			Succ:       true,
+			FinishTime: finishTime,
+		}))
+		require.NoError(t, err)
+		assert.Equal(t, res, gotRes)
+		assert.Equal(t, finishTime, upmsg.FinishTime)
+	})
+
+	t.Run("fill in the finish time when the edge does not report it", func(t *testing.T) {
+		// EdgeCore v1.23 and earlier report ConfigUpdateJob actions without a finish time.
+		before := time.Now().UTC().Truncate(time.Second)
+		upmsg, _, err := parseUpstreamMessage(newMessage(taskmsg.UpstreamMessage{
+			Action: string(operationsv1alpha2.ConfigUpdateJobActionBackUp),
+			Succ:   true,
+		}))
+		require.NoError(t, err)
+		finishTime, err := time.Parse(time.RFC3339, upmsg.FinishTime)
+		require.NoError(t, err)
+		assert.False(t, finishTime.Before(before))
+	})
+
+	t.Run("invalid content", func(t *testing.T) {
+		_, _, err := parseUpstreamMessage(newMessage("invalid"))
+		require.ErrorContains(t, err, "failed to unmarshal upstream message")
 	})
 }
