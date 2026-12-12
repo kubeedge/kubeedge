@@ -65,7 +65,6 @@ func NewDefaultEdgeCoreConfig() *EdgeCoreConfig {
 				ImagePullProgressDeadline:   60,
 				RuntimeRequestTimeout:       2,
 				HostnameOverride:            hostnameOverride,
-				RegisterNodeNamespace:       constants.DefaultRegisterNodeNamespace,
 				CustomInterfaceName:         "",
 				RegisterNode:                true,
 				DevicePluginEnabled:         false,

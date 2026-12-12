@@ -67,7 +67,6 @@ func NewDefaultEdgeCoreConfig() (config *EdgeCoreConfig) {
 					WindowsService:          DefaultWindowsService,
 				},
 				CustomInterfaceName:   "",
-				RegisterNodeNamespace: constants.DefaultRegisterNodeNamespace,
 			},
 			EdgeHub: &EdgeHub{
 				Enable:            true,
@@ -202,7 +201,6 @@ func NewMinEdgeCoreConfig() (config *EdgeCoreConfig) {
 					WindowsService:          DefaultWindowsService,
 				},
 				CustomInterfaceName:   "",
-				RegisterNodeNamespace: constants.DefaultRegisterNodeNamespace,
 			},
 			EdgeHub: &EdgeHub{
 				Heartbeat:         15,
