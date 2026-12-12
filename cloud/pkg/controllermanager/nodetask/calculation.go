@@ -51,7 +51,6 @@ func CalculatePhaseWithCounts(total, proc, fail int64,
 	// fail / total > failureTolerate
 	if fail > 0 && decimal.NewFromInt(fail).
 		Div(decimal.NewFromInt(total)).
-		Round(2).
 		Cmp(decimal.NewFromFloat(failureTolerate)) == 1 {
 		return operationsv1alpha2.JobPhaseFailure
 	}
