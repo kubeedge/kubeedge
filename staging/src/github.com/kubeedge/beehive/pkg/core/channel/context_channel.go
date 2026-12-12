@@ -2,6 +2,7 @@ package channel
 
 import (
 	"fmt"
+	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -270,8 +271,8 @@ func (ctx *Context) SendToGroupSync(moduleType string, message model.Message, ti
 			if err != nil {
 				klog.Errorf("Failed to cleanup, error: %v", err)
 			}
-			if timeoutCounter != 0 {
-				return fmt.Errorf("timeout to send message, several %d timeout when send", timeoutCounter)
+			if n := atomic.LoadInt32(&timeoutCounter); n != 0 {
+				return fmt.Errorf("timeout to send message, several %d timeout when send", n)
 			}
 			klog.Error("Timeout to sendToGroupsync message")
 			return fmt.Errorf("timeout to send message")
@@ -331,13 +332,15 @@ func (ctx *Context) delChannel(module string) {
 	ctx.typeChsLock.Unlock()
 }
 
-// getTypeChannel return chan
+// getTypeChannel returns a copy of the module channels of the group, so that
+// callers can range over it without holding typeChsLock while modules are
+// added to or removed from the group.
 func (ctx *Context) getTypeChannel(moduleType string) map[string]chan model.Message {
 	ctx.typeChsLock.RLock()
 	defer ctx.typeChsLock.RUnlock()
 
 	if v, exist := ctx.typeChannels[moduleType]; exist {
-		return v
+		return maps.Clone(v)
 	}
 
 	klog.Warningf("Failed to get type channel, type:%s", moduleType)
