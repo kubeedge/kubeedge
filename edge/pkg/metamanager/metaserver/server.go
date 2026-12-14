@@ -4,12 +4,12 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -30,7 +30,6 @@ import (
 	apirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/server"
 	genericfilters "k8s.io/apiserver/pkg/server/filters"
-	certutil "k8s.io/client-go/util/cert"
 	"k8s.io/client-go/util/keyutil"
 	"k8s.io/klog/v2"
 	"k8s.io/kubernetes/pkg/api/legacyscheme"
@@ -83,7 +82,7 @@ func (a *AlwaysAllowDiscoveryAuthorizer) Authorize(ctx context.Context, attrs au
 	return authorizer.DecisionNoOpinion, "", nil
 }
 
-func buildAuth() *metaServerAuth {
+func buildAuth() (*metaServerAuth, error) {
 	newAuthorizer := rbac.New(
 		&client.RoleGetter{},
 		&client.RoleBindingLister{},
@@ -94,8 +93,7 @@ func buildAuth() *metaServerAuth {
 	for _, keyfile := range metaserverconfig.Config.ServiceAccountKeyFiles {
 		publicKeys, err := keyutil.PublicKeysFromFile(keyfile)
 		if err != nil {
-			klog.Errorf("Failed to load public key file %s: %v", keyfile, err)
-			return nil
+			return nil, fmt.Errorf("failed to load public key file %s: %w", keyfile, err)
 		}
 		allPublicKeys = append(allPublicKeys, publicKeys...)
 	}
@@ -113,16 +111,20 @@ func buildAuth() *metaServerAuth {
 	discoveryAuthorizer := &AlwaysAllowDiscoveryAuthorizer{}
 	unionAuthorizer := authzunion.New(discoveryAuthorizer, newAuthorizer)
 
-	return &metaServerAuth{newAuthenticator, unionAuthorizer}
+	return &metaServerAuth{newAuthenticator, unionAuthorizer}, nil
 }
 
 func NewMetaServer() *MetaServer {
+	metaAuth, err := buildAuth()
+	if err != nil {
+		klog.Errorf("Failed to initialize metaserver auth: %v", err)
+	}
 	ls := MetaServer{
 		HandlerChainWaitGroup: new(utilwaitgroup.SafeWaitGroup),
 		LongRunningFunc:       genericfilters.BasicLongRunningRequestCheck(sets.NewString("watch"), sets.NewString()),
 		NegotiatedSerializer:  serializer.NewNegotiatedSerializer(),
 		Factory:               handlerfactory.NewFactory(),
-		Auth:                  buildAuth(),
+		Auth:                  metaAuth,
 	}
 	return &ls
 }
@@ -262,6 +264,11 @@ func BuildHandlerChain(handler http.Handler, ls *MetaServer) http.Handler {
 		LegacyAPIGroupPrefixes: sets.NewString(server.DefaultLegacyAPIPrefix),
 	}
 	if kefeatures.DefaultFeatureGate.Enabled(kefeatures.RequireAuthorization) {
+		if ls == nil || ls.Auth == nil || ls.Auth.Authorizer == nil || ls.Auth.Authenticator == nil {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "metaserver authorization is not initialized", http.StatusInternalServerError)
+			})
+		}
 		handler = genericapifilters.WithAuthorization(handler, ls.Auth.Authorizer, legacyscheme.Codecs)
 		failedHandler := genericapifilters.Unauthorized(legacyscheme.Codecs)
 		handler = genericapifilters.WithAuthentication(handler, ls.Auth.Authenticator, failedHandler, metaserverconfig.Config.APIAudiences, nil)
@@ -273,6 +280,13 @@ func BuildHandlerChain(handler http.Handler, ls *MetaServer) http.Handler {
 }
 
 func (ls *MetaServer) prepareServer() error {
+	if ls.Auth == nil {
+		metaAuth, err := buildAuth()
+		if err != nil {
+			return fmt.Errorf("initialize metaserver auth failed: %w", err)
+		}
+		ls.Auth = metaAuth
+	}
 	err := setupDummyInterface()
 	if err != nil {
 		return fmt.Errorf("setup dummy interface err: %v", err)
@@ -319,15 +333,17 @@ func (ls *MetaServer) getCertIPs() ([]net.IP, error) {
 }
 
 func (ls *MetaServer) makeTLSConfig() (*tls.Config, error) {
-	ca, err := os.ReadFile(fmt.Sprintf("%s/ca.crt", certificate.CertificatesDir))
+	return ls.makeTLSConfigFromCAFile(filepath.Join(certificate.CertificatesDir, "ca.crt"))
+}
+
+func (ls *MetaServer) makeTLSConfigFromCAFile(caFile string) (*tls.Config, error) {
+	ca, err := os.ReadFile(caFile)
 	if err != nil {
 		return nil, fmt.Errorf("read CA failed: %v", err)
 	}
 
-	block, _ := pem.Decode(ca)
 	pool := x509.NewCertPool()
-	ok := pool.AppendCertsFromPEM(pem.EncodeToMemory(&pem.Block{Type: certutil.CertificateBlockType, Bytes: block.Bytes}))
-	if !ok {
+	if !pool.AppendCertsFromPEM(ca) {
 		return nil, errors.New("failed to load ca content")
 	}
 

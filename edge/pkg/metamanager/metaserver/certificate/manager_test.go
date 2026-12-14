@@ -99,3 +99,27 @@ func TestWaitForCAReadyWaitsForCloudConnection(t *testing.T) {
 	require.Error(t, scm.WaitForCAReady())
 	assert.Equal(t, 0, calls, "the CA must not be requested while the cloud is not connected")
 }
+
+func TestGetKubeAPIServerCARejectsEmptyContent(t *testing.T) {
+	cloudconnection.SetConnected(true)
+	t.Cleanup(func() {
+		cloudconnection.SetConnected(false)
+	})
+
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+	patches.ApplyFunc(beehivecontext.SendSync, func(_ string, _ model.Message, _ time.Duration) (model.Message, error) {
+		// Simulate CloudCore returning empty CA bytes (e.g. GetK8sCA() returning nil -> "").
+		return *model.NewMessage("").FillBody(""), nil
+	})
+	writeCalled := false
+	patches.ApplyFunc(cert.WriteCert, func(_ string, _ []byte) error {
+		writeCalled = true
+		return nil
+	})
+
+	scm := &ServerCertificateManager{}
+	err := scm.getKubeAPIServerCA()
+	require.Error(t, err)
+	assert.False(t, writeCalled, "empty CA content must not be written to ca.crt")
+}
