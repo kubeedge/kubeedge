@@ -131,18 +131,21 @@ func readFile(filePath string) ([]byte, error) {
 }
 
 func MergeSetsToBytes(data []byte, sets []string) ([]byte, error) {
-	valuesMap := make(map[string]interface{})
-	var originalMap map[string]interface{}
-	if err := yaml.Unmarshal(data, &originalMap); err != nil {
+	var valuesMap map[string]interface{}
+	if err := yaml.Unmarshal(data, &valuesMap); err != nil {
 		return nil, err
 	}
+	if valuesMap == nil {
+		valuesMap = make(map[string]interface{})
+	}
+	// Parse the sets into the existing values, so that a set with a list
+	// index changes that element and keeps the rest of the list.
 	for _, set := range sets {
 		if err := strvals.ParseInto(set, valuesMap); err != nil {
 			return nil, err
 		}
 	}
-	mergedMap := mergeMaps(originalMap, valuesMap)
-	mergedData, err := yaml.Marshal(mergedMap)
+	mergedData, err := yaml.Marshal(valuesMap)
 	if err != nil {
 		return nil, err
 	}
