@@ -323,3 +323,79 @@ func TestMergeSetsToBytes(t *testing.T) {
 		})
 	}
 }
+
+func TestMergeSetsToBytesKeepsListElements(t *testing.T) {
+	data := []byte(`
+clusterDNS:
+- 10.96.0.10
+- 10.96.0.11
+registerWithTaints:
+- effect: NoSchedule
+  key: node-role.kubernetes.io/edge
+`)
+	taint := map[string]interface{}{"effect": "NoSchedule", "key": "node-role.kubernetes.io/edge"}
+
+	tests := []struct {
+		name string
+		sets []string
+		want map[string]interface{}
+	}{
+		{
+			name: "set one element of an existing list",
+			sets: []string{"clusterDNS[1]=169.254.96.16"},
+			want: map[string]interface{}{
+				"clusterDNS":         []interface{}{"10.96.0.10", "169.254.96.16"},
+				"registerWithTaints": []interface{}{taint},
+			},
+		},
+		{
+			name: "set one field of an existing list element",
+			sets: []string{"registerWithTaints[0].effect=NoExecute"},
+			want: map[string]interface{}{
+				"clusterDNS": []interface{}{"10.96.0.10", "10.96.0.11"},
+				"registerWithTaints": []interface{}{
+					map[string]interface{}{"effect": "NoExecute", "key": "node-role.kubernetes.io/edge"},
+				},
+			},
+		},
+		{
+			name: "append an element to an existing list",
+			sets: []string{"clusterDNS[2]=169.254.96.16"},
+			want: map[string]interface{}{
+				"clusterDNS":         []interface{}{"10.96.0.10", "10.96.0.11", "169.254.96.16"},
+				"registerWithTaints": []interface{}{taint},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := MergeSetsToBytes(data, tt.sets)
+			if err != nil {
+				t.Fatalf("MergeSetsToBytes() error = %v", err)
+			}
+			var got map[string]interface{}
+			if err := yaml.Unmarshal(out, &got); err != nil {
+				t.Fatalf("failed to unmarshal the result: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("MergeSetsToBytes() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestMergeSetsToBytesEmptyData(t *testing.T) {
+	out, err := MergeSetsToBytes(nil, []string{"a.b=c"})
+	if err != nil {
+		t.Fatalf("MergeSetsToBytes() error = %v", err)
+	}
+	var got map[string]interface{}
+	if err := yaml.Unmarshal(out, &got); err != nil {
+		t.Fatalf("failed to unmarshal the result: %v", err)
+	}
+	want := map[string]interface{}{"a": map[string]interface{}{"b": "c"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("MergeSetsToBytes() = %v, want %v", got, want)
+	}
+}
