@@ -53,7 +53,7 @@ func (l *SelectorListener) groupVersionKind(obj runtime.Object) schema.GroupVers
 			return kinds[0]
 		}
 	}
-	return l.gvr.GroupVersion().WithKind(util.UnsafeResourceToKind(l.gvr.Resource))
+	return util.KindFor(l.gvr)
 }
 
 func (l *SelectorListener) sendObj(event watch.Event, messageLayer messagelayer.MessageLayer) {
@@ -94,7 +94,13 @@ func (l *SelectorListener) sendObj(event watch.Event, messageLayer messagelayer.
 	if namespace == "" {
 		namespace = models.NullNamespace
 	}
-	resourceType := strings.ToLower(util.UnsafeResourceToKind(l.gvr.Resource))
+	// The object carries its real kind, the resource of the listener only
+	// tells it for the types known to the RESTMapper.
+	kind := event.Object.GetObjectKind().GroupVersionKind().Kind
+	if kind == "" {
+		kind = content.GetKind()
+	}
+	resourceType := strings.ToLower(kind)
 	resource, err := messagelayer.BuildResource(l.nodeName, namespace, resourceType, accessor.GetName())
 	if err != nil {
 		klog.Warningf("built message resource failed with error: %s", err)
