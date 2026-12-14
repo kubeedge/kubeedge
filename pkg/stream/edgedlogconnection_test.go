@@ -18,9 +18,14 @@ package stream
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"reflect"
 	"testing"
 	"time"
 
+	"github.com/agiledragon/gomonkey/v2"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -87,4 +92,43 @@ func TestLogConnection_CloseReadChannel(t *testing.T) {
 
 	_, ok := <-edgedLogsConn.ReadChan
 	assert.False(ok)
+}
+
+func TestLogConnection_ServeRequestsLocalEdged(t *testing.T) {
+	assert := assert.New(t)
+
+	edgedLogsConn := &EdgedLogsConnection{
+		MessID:   uint64(100),
+		ReadChan: make(chan *Message, 10),
+		Stop:     make(chan struct{}, 2),
+		URL: url.URL{
+			Scheme:   "https",
+			Host:     "10.0.0.9:8443",
+			Path:     "/containerLogs/default/nginx/nginx",
+			RawQuery: "follow=true",
+		},
+		Header: http.Header{},
+	}
+
+	var requested string
+	patchNewRequest := gomonkey.ApplyFunc(http.NewRequest,
+		func(_, rawURL string, _ io.Reader) (*http.Request, error) {
+			requested = rawURL
+			return &http.Request{Header: http.Header{}}, nil
+		})
+	defer patchNewRequest.Reset()
+
+	patchDo := gomonkey.ApplyMethod(reflect.TypeOf(&http.Client{}), "Do",
+		func(_ *http.Client, _ *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: NewMockResponseBody("log line")}, nil
+		})
+	defer patchDo.Reset()
+
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		edgedLogsConn.Stop <- struct{}{}
+	}()
+
+	assert.NoError(edgedLogsConn.Serve(&MockStreamTunneler{}))
+	assert.Equal("http://127.0.0.1:10350/containerLogs/default/nginx/nginx?follow=true", requested)
 }
