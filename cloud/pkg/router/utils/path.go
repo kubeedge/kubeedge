@@ -15,13 +15,19 @@ const (
 var paramRegex = regexp.MustCompile("{" + pathRegex + "}")
 
 // URLToURLRegex return url regex and replace {} in url,e.g.,/abc/{Aa1} to /abc/[-A-Za-z0-9+&@#%?=~_|!:,.;]+/?
+// Everything outside a {} placeholder is quoted, so that a rule path is matched
+// literally instead of being interpreted as a regular expression of its own.
 func URLToURLRegex(url string) string {
-	params := paramRegex.FindAllString(url, -1)
-	for _, param := range params {
-		url = strings.Replace(url, param, pathRegex, -1)
+	var builder strings.Builder
+	end := 0
+	for _, param := range paramRegex.FindAllStringIndex(url, -1) {
+		builder.WriteString(regexp.QuoteMeta(url[end:param[0]]))
+		builder.WriteString(pathRegex)
+		end = param[1]
 	}
-	url = url + tailRegex
-	return url
+	builder.WriteString(regexp.QuoteMeta(url[end:]))
+	builder.WriteString(tailRegex)
+	return builder.String()
 }
 
 // IsMatch return true if the path match rule using regex
