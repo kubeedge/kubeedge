@@ -42,7 +42,7 @@ var DefaultAgent = NewApplicationAgent()
 
 // Agent used for generating application and do apply
 type Agent struct {
-	Applications sync.Map //store struct application
+	Applications sync.Map // store watch applications, other requests are not shared
 	// watchSyncQueue store the watch request sync message
 	watchSyncQueue workqueue.RateLimitingInterface
 }
@@ -80,7 +80,14 @@ func (a *Agent) Generate(ctx context.Context, verb metaserver.ApplicationVerb, o
 	if err != nil {
 		return nil, err
 	}
-	store, ok := a.Applications.LoadOrStore(app.Identifier(), app)
+	id := app.Identifier()
+	// Only identical watches share one application. Any other request is sent
+	// on its own, so it never gets an answer older than the request and two
+	// identical writes are not merged into one.
+	if verb != metaserver.Watch {
+		return app, nil
+	}
+	store, ok := a.Applications.LoadOrStore(id, app)
 	if ok {
 		app = store.(*metaserver.Application)
 		app.Add()
@@ -90,11 +97,13 @@ func (a *Agent) Generate(ctx context.Context, verb metaserver.ApplicationVerb, o
 }
 
 func (a *Agent) Apply(app *metaserver.Application) error {
-	store, ok := a.Applications.Load(app.Identifier())
-	if !ok {
-		return fmt.Errorf("application %v has not been registered to agent", app.String())
+	if app.Verb == metaserver.Watch {
+		store, ok := a.Applications.Load(app.Identifier())
+		if !ok {
+			return fmt.Errorf("application %v has not been registered to agent", app.String())
+		}
+		app = store.(*metaserver.Application)
 	}
-	app = store.(*metaserver.Application)
 	switch app.GetStatus() {
 	case metaserver.PreApplying:
 		if app.TryStartApplying() {
@@ -227,7 +236,17 @@ func (a *Agent) listWatchApplications() map[string]metaserver.Application {
 			return true
 		}
 
-		watchApps[app.ID] = *app
+		// Copy only the request. The cloud needs nothing else, and the result
+		// fields may be written by doApply at the same time.
+		watchApps[app.ID] = metaserver.Application{
+			ID:          app.ID,
+			Key:         app.Key,
+			Verb:        app.Verb,
+			Nodename:    app.Nodename,
+			Option:      app.Option,
+			ReqBody:     app.ReqBody,
+			Subresource: app.Subresource,
+		}
 		return true
 	})
 
