@@ -85,6 +85,18 @@ func TestPodStatus_Update(t *testing.T) {
 			sendSyncError: nil,
 			expectedError: errors.New("update failed"),
 		},
+		{
+			name:   "Unexpected Response Content",
+			rsName: "test-rs",
+			podStatusReq: edgeapi.PodStatusRequest{
+				UID: "test-uid",
+			},
+			sendSyncResult: &model.Message{
+				Content: "unexpected",
+			},
+			sendSyncError: nil,
+			expectedError: errors.New("update podstatus failed, unexpected response content: unexpected"),
+		},
 	}
 
 	for _, tc := range testCases {
