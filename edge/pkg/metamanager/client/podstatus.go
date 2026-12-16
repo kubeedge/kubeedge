@@ -47,11 +47,15 @@ func (c *podStatus) Update(rsName string, ps edgeapi.PodStatusRequest) error {
 		return fmt.Errorf("update podstatus failed, err: %v", err)
 	}
 
-	if resp.GetContent() != constants.MessageSuccessfulContent {
-		return resp.GetContent().(error)
+	content := resp.GetContent()
+	if content == constants.MessageSuccessfulContent {
+		return nil
+	}
+	if err, ok := content.(error); ok {
+		return err
 	}
 
-	return nil
+	return fmt.Errorf("update podstatus failed, unexpected response content: %v", content)
 }
 
 func (c *podStatus) Delete(string) error {
