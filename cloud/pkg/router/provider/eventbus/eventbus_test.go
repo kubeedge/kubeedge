@@ -192,6 +192,26 @@ func TestForward(t *testing.T) {
 	}
 }
 
+type recordingTarget struct {
+	calls int
+}
+
+func (*recordingTarget) Name() string { return "test" }
+
+func (t *recordingTarget) GoToTarget(map[string]interface{}, chan struct{}) (interface{}, error) {
+	t.calls++
+	return nil, nil
+}
+
+func TestForwardContentError(t *testing.T) {
+	target := &recordingTarget{}
+	msg := model.NewMessage("").FillBody(make(chan int))
+
+	_, err := (&EventBus{}).Forward(target, msg)
+	assert.Error(t, err)
+	assert.Zero(t, target.calls)
+}
+
 func TestGoToTarget(t *testing.T) {
 	eb := &EventBus{
 		pubTopic: "test-topic",
