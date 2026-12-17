@@ -28,7 +28,9 @@ import (
 	"sync"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/apiserver/pkg/storage"
 	"k8s.io/klog/v2"
@@ -44,6 +46,8 @@ const (
 	// We have set a buffer in order to reduce times of context switches.
 	incomingBufSize = 100
 	outgoingBufSize = 100
+	// maxQueued is how many events may come while a client reads the existing objects.
+	maxQueued = 1000
 )
 
 type watcher struct {
@@ -65,6 +69,8 @@ type watchChan struct {
 	added      map[string]bool
 	resultChan chan watch.Event
 	errChan    chan error
+	// replayed holds the objects sync read, by key, until the queued events are sent.
+	replayed map[string]runtime.Object
 }
 
 func newWatcher(client imitator.Client, codec runtime.Codec) *watcher {
@@ -88,13 +94,16 @@ func (wc *watchChan) Receive(e watch.Event) error {
 // If recursive is true, it watches any children and directories under the key, excluding the root key itself.
 // pred must be non-nil. Only if pred matches the change, it will be returned.
 func (w *watcher) Watch(ctx context.Context, key string, rev int64, recursive bool, pred storage.SelectionPredicate) (watch.Interface, error) {
-	// TODO: support rev != 0
+	// TODO: support rev != 0. REST.Watch makes a client that may have missed events list again.
 	if rev != 0 {
-		klog.Warningf("base storage now only support rev == 0, but get rev == %v, force set to 0!", rev)
+		klog.V(4).Infof("watch %s from revision %v replays all objects", key, rev)
 		rev = 0
 	}
 	wc := w.createWatchChan(ctx, key, rev, recursive, pred)
-	go wc.run()
+	// Take events before reading the rows, or a delete between the two would be lost. Revision 0,
+	// of an empty store, would turn the resourceVersion check of the events off.
+	events := w.client.Watch(wc.ctx, key, max(w.client.GetRevision(), 1))
+	go wc.run(events)
 	return wc, nil
 }
 
@@ -109,6 +118,7 @@ func (w *watcher) createWatchChan(ctx context.Context, key string, rev int64, re
 		resultChan:        make(chan watch.Event, outgoingBufSize),
 		errChan:           make(chan error, 1),
 		added:             make(map[string]bool),
+		replayed:          make(map[string]runtime.Object),
 	}
 	if pred.Empty() {
 		// The filter doesn't filter out any object.
@@ -117,9 +127,9 @@ func (w *watcher) createWatchChan(ctx context.Context, key string, rev int64, re
 	wc.ctx, wc.cancel = context.WithCancel(ctx)
 	return wc
 }
-func (wc *watchChan) run() {
+func (wc *watchChan) run(events <-chan watch.Event) {
 	watchClosedCh := make(chan struct{})
-	go wc.startWatching(watchClosedCh)
+	go wc.startWatching(events, watchClosedCh)
 
 	var resultChanWG sync.WaitGroup
 	resultChanWG.Add(1)
@@ -208,6 +218,9 @@ func (wc *watchChan) parseMeta(kv *models.MetaV2) (*watch.Event, error) {
 	if err != nil {
 		return nil, err
 	}
+	if key, err := metaserver.KeyFuncObj(obj); err == nil {
+		wc.replayed[key] = obj
+	}
 	return &watch.Event{
 		Type:   watch.Added,
 		Object: obj,
@@ -225,22 +238,109 @@ func logWatchChannelErr(err error) {
 
 // startWatching does:
 // - get current objects if initialRev=0; set initialRev to current rev
-// - watch on given key and send events to process.
-func (wc *watchChan) startWatching(watchClosedCh chan struct{}) {
+// - send events, registered before the objects were read, to process.
+func (wc *watchChan) startWatching(events <-chan watch.Event, watchClosedCh chan struct{}) {
 	klog.Infof("start watching, rev:%v", wc.initialRev)
+	var queued []watch.Event
 	if wc.initialRev == 0 {
-		if err := wc.sync(); err != nil {
+		synced := make(chan error, 1)
+		go func() { synced <- wc.sync() }()
+		var err error
+		queued, err = queueUntil(synced, events)
+		if err != nil {
 			klog.Errorf("failed to sync with latest state: %v", err)
 			wc.sendError(err)
+			// An event waiting for this watch would block all the others.
+			for range events {
+			}
 			return
 		}
 	}
-	wch := wc.watcher.client.Watch(wc.ctx, wc.key, uint64(wc.initialRev+1))
-	for wres := range wch {
+	for _, e := range wc.newerThanReplayed(queued) {
+		wc.sendEvent(&e)
+	}
+	wc.replayed = nil
+	for wres := range events {
 		wc.sendEvent(&wres)
 	}
 	wc.sendError(fmt.Errorf("stop to watch sqlite/meta_v2"))
 	close(watchClosedCh)
+}
+
+// queueUntil takes the events that come before done, so that a client slow to read the objects
+// does not block the events of all the other watches. It returns what done got, or an error if
+// too many come.
+func queueUntil(done <-chan error, events <-chan watch.Event) ([]watch.Event, error) {
+	var queued []watch.Event
+	for {
+		select {
+		case err := <-done:
+			return queued, err
+		case e, ok := <-events:
+			if !ok {
+				return queued, <-done
+			}
+			if len(queued) == maxQueued {
+				return nil, fmt.Errorf("%d events came before the client read the objects", maxQueued)
+			}
+			queued = append(queued, e)
+		}
+	}
+}
+
+// newerThanReplayed returns the last event of each object in queued, without those the replayed
+// objects already include. Sent after them, such an event would take the client back: to an
+// older object, to a deleted one, or to none when the object was recreated. An object recreated
+// under its name is another one, so the DELETED of the old one stays.
+func (wc *watchChan) newerThanReplayed(queued []watch.Event) []watch.Event {
+	type object struct {
+		key string
+		uid types.UID
+	}
+	objects := make([]object, len(queued))
+	last := make(map[object]int, len(queued))
+	for i, e := range queued {
+		key, err := metaserver.KeyFuncObj(e.Object)
+		if err != nil {
+			continue
+		}
+		accessor, err := meta.Accessor(e.Object)
+		if err != nil {
+			continue
+		}
+		objects[i] = object{key, accessor.GetUID()}
+		last[objects[i]] = i
+	}
+	var newer []watch.Event
+	for i, e := range queued {
+		if o := objects[i]; o.key == "" || last[o] != i {
+			continue
+		} else if row, ok := wc.replayed[o.key]; ok && wc.includes(row, e) {
+			continue
+		}
+		newer = append(newer, e)
+	}
+	return newer
+}
+
+// includes reports whether row, a replayed object, was stored after e.
+func (wc *watchChan) includes(row runtime.Object, e watch.Event) bool {
+	rowMeta, rowErr := meta.Accessor(row)
+	obj, err := meta.Accessor(e.Object)
+	if rowErr != nil || err != nil {
+		return false
+	}
+	rowRV, rowErr := imitator.Versioner.ParseResourceVersion(rowMeta.GetResourceVersion())
+	rv, err := imitator.Versioner.ParseResourceVersion(obj.GetResourceVersion())
+	if rowErr != nil || err != nil {
+		return false
+	}
+	if e.Type == watch.Deleted {
+		// It can carry the row's own resourceVersion, but then the row was read before it. A
+		// recreated object replaces the old one in the client only if the client gets it.
+		return rowMeta.GetUID() != obj.GetUID() && rv < rowRV && wc.filter(row)
+	}
+	return rv <= rowRV
 }
 
 // processEvent processes events from etcd watcher and sends results to resultChan.
