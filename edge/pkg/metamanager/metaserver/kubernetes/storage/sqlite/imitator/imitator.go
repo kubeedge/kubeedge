@@ -97,7 +97,7 @@ func (s *imitator) insertOrReplaceMetaV2(m models.MetaV2, objRv uint64) error {
 		return err
 	}
 
-	if objRv > s.GetRevision() {
+	if objRv > s.revision {
 		s.SetRevision(objRv)
 	}
 	klog.V(4).Infof("[metaserver]successfully insert or update obj:%v", m.Key)
@@ -181,6 +181,8 @@ func (s *imitator) List(_ context.Context, key string) (Resp, error) {
 }
 
 func (s *imitator) GetRevision() uint64 {
+	s.lock.RLock()
+	defer s.lock.RUnlock()
 	return s.revision
 }
 
