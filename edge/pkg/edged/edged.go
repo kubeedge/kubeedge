@@ -138,6 +138,14 @@ func (e *edged) Start() {
 	kubeletErrChan := make(chan error, 1)
 
 	go func() {
+		var err error
+		// Runs last, so that a second Start finds klog.OsExit restored.
+		defer func() {
+			if err != nil {
+				kubeletErrChan <- err
+			}
+		}()
+
 		origOsExit := klog.OsExit
 		klog.OsExit = func(code int) {
 			klog.Flush()
@@ -146,27 +154,26 @@ func (e *edged) Start() {
 		}
 		defer func() { klog.OsExit = origOsExit }()
 
-		err := DefaultRunLiteKubelet(e.context, e.KubeletServer, e.KubeletDeps, e.FeatureGate)
-		if err != nil {
-			if !kefeatures.DefaultFeatureGate.Enabled(kefeatures.ModuleRestart) {
-				klog.Exitf("Start edged failed, err: %v", err)
-			}
-			kubeletErrChan <- err
+		err = DefaultRunLiteKubelet(e.context, e.KubeletServer, e.KubeletDeps, e.FeatureGate)
+		if err != nil && !kefeatures.DefaultFeatureGate.Enabled(kefeatures.ModuleRestart) {
+			klog.Exitf("Start edged failed, err: %v", err)
 		}
 	}()
 
 	defer e.cleanupContainers()
 
 	kubeletReadyChan := make(chan struct{}, 1)
-	go kubeletHealthCheck(e.KubeletServer.ReadOnlyPort, kubeletReadyChan)
+	stopHealthCheck := make(chan struct{})
+	defer close(stopHealthCheck)
+	go kubeletHealthCheck(e.KubeletServer.ReadOnlyPort, kubeletReadyChan, stopHealthCheck)
 
 	select {
 	case <-beehiveContext.Done():
 		klog.Warning("Stop sync pod")
 		return
 	case err := <-kubeletErrChan:
-		klog.Errorf("Failed to start edged, err: %v", err)
-		return
+		// Only with ModuleRestart on: beehive starts a module again only after a panic.
+		panic(fmt.Errorf("failed to start edged, err: %v", err))
 	case <-kubeletReadyChan:
 		klog.Info("Start sync pod")
 	}
@@ -175,6 +182,11 @@ func (e *edged) Start() {
 }
 
 func (e *edged) cleanupContainers() {
+	// The kubelet creates the CRI client only once the container runtime answers.
+	if e.KubeletDeps == nil || e.KubeletDeps.RemoteRuntimeService == nil {
+		klog.Warning("cleanupContainers: the CRI client is not set up, skipping")
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Second)
 	defer cancel()
 	containers, err := e.KubeletDeps.RemoteRuntimeService.ListContainers(
@@ -640,9 +652,14 @@ func filterPodByNodeName(pod *v1.Pod, nodeName string) bool {
 	return pod.Spec.NodeName == nodeName
 }
 
-func kubeletHealthCheck(port int32, kubeletReadyChan chan struct{}) {
+func kubeletHealthCheck(port int32, kubeletReadyChan chan struct{}, stop <-chan struct{}) {
 	url := fmt.Sprintf("http://localhost:%d/healthz/syncloop", port)
 	for {
+		select {
+		case <-stop:
+			return
+		default:
+		}
 		resp, err := http.Get(url)
 		if err != nil {
 			klog.Warningf("failed to get kubelet healthz syncloop, err: %v", err)
