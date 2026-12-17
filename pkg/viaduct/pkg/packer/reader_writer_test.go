@@ -18,8 +18,13 @@ package packer
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
+
+	"github.com/golang/mock/gomock"
+
+	"github.com/kubeedge/kubeedge/pkg/viaduct/mocks"
 )
 
 func buildTestFrame(payload []byte) []byte {
@@ -85,6 +90,21 @@ func TestWriterWriteRejectsPayloadLargerThanLimit(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "exceeds maximum") {
 		t.Fatalf("expected max payload error, got %v", err)
+	}
+}
+
+func TestWriterWriteReportsPartialPayload(t *testing.T) {
+	payload := []byte("hello")
+	header := buildTestHeaderWithPayloadLen(uint32(len(payload)))
+	w := mocks.NewMockWriter(gomock.NewController(t))
+	gomock.InOrder(
+		w.EXPECT().Write(header).Return(len(header), nil),
+		w.EXPECT().Write(payload).Return(2, io.ErrShortWrite),
+	)
+
+	n, err := NewWriter(w).Write(payload)
+	if n != 2 || err != io.ErrShortWrite {
+		t.Fatalf("Write() = (%d, %v), want (2, %v)", n, err, io.ErrShortWrite)
 	}
 }
 

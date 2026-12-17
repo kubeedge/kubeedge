@@ -44,10 +44,9 @@ func (w *Writer) Write(data []byte) (int, error) {
 	}
 
 	// write payload
-	_, err = w.writer.Write(data)
+	n, err := w.writer.Write(data)
 	if err != nil {
 		klog.Error("failed to write payload")
-		return 0, err
 	}
-	return len(data), nil
+	return n, err
 }
