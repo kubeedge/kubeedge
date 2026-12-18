@@ -147,7 +147,7 @@ func (s *StreamServer) getContainerLogs(r *restful.Request, w *restful.Response)
 		flush:        fw,
 		session:      session,
 		ctx:          r.Request.Context(),
-		edgePeerStop: make(chan struct{}),
+		edgePeerStop: make(chan struct{}, 2),
 		closeChan:    make(chan bool),
 	})
 	if err != nil {
@@ -200,7 +200,7 @@ func (s *StreamServer) getMetrics(r *restful.Request, w *restful.Response) {
 		writer:       w.ResponseWriter,
 		session:      session,
 		ctx:          r.Request.Context(),
-		edgePeerStop: make(chan struct{}),
+		edgePeerStop: make(chan struct{}, 2),
 		closeChan:    make(chan bool),
 	})
 	if err != nil {
