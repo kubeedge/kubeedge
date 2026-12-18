@@ -39,6 +39,7 @@ type ContainerExecConnection struct {
 	session      *Session
 	edgePeerStop chan struct{}
 	closeChan    chan bool
+	connectionWriteLock
 }
 
 func (c *ContainerExecConnection) String() string {
@@ -46,7 +47,9 @@ func (c *ContainerExecConnection) String() string {
 }
 
 func (c *ContainerExecConnection) WriteToAPIServer(p []byte) (n int, err error) {
-	return c.Conn.Write(p)
+	return c.write(func() (int, error) {
+		return c.Conn.Write(p)
+	})
 }
 
 func (c *ContainerExecConnection) SetMessageID(id uint64) {
@@ -99,6 +102,7 @@ func (c *ContainerExecConnection) Serve() error {
 		close(c.closeChan)
 		// Unblock any stuck write to the client; removing this connection waits for it.
 		c.Conn.Close()
+		c.closeWrite()
 		klog.V(6).Infof("%s stop successfully", c.String())
 	}()
 

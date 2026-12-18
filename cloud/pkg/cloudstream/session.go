@@ -147,5 +147,10 @@ func (s *Session) DeleteAPIServerConnection(con APIServerConnection) {
 	// but will increase the lock holding time,
 	// so the lock needs to be released in advance.
 	s.apiConnlock.Unlock()
+	// Wait for any in-flight WriteToAPIServer to finish and block post-lookup writes
+	// before an HTTP handler returns and invalidates its ResponseWriter.
+	if wc, ok := con.(interface{ closeWrite() }); ok {
+		wc.closeWrite()
+	}
 	klog.Infof("Delete a apiserver connection %s from %s", con.String(), s.String())
 }

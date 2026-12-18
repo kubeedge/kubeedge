@@ -40,6 +40,7 @@ type ContainerMetricsConnection struct {
 	session      *Session
 	edgePeerStop chan struct{}
 	closeChan    chan bool
+	connectionWriteLock
 }
 
 func (ms *ContainerMetricsConnection) String() string {
@@ -47,7 +48,9 @@ func (ms *ContainerMetricsConnection) String() string {
 }
 
 func (ms *ContainerMetricsConnection) WriteToAPIServer(p []byte) (n int, err error) {
-	return ms.writer.Write(p)
+	return ms.write(func() (int, error) {
+		return ms.writer.Write(p)
+	})
 }
 
 func (ms *ContainerMetricsConnection) SetMessageID(id uint64) {
@@ -97,6 +100,7 @@ func (ms *ContainerMetricsConnection) SendConnection() (stream.EdgedConnection, 
 func (ms *ContainerMetricsConnection) Serve() error {
 	defer func() {
 		close(ms.closeChan)
+		ms.closeWrite()
 		klog.Infof("%s end successful", ms.String())
 	}()
 

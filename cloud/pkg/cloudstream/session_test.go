@@ -191,6 +191,7 @@ func TestSession_Close(t *testing.T) {
 	assert.True(t, mockConn2.done)
 	assert.True(t, session.tunnelClosed)
 }
+
 func TestSession_ProxyTunnelMessageToApiserver(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -608,7 +609,7 @@ func TestSession_CloseUnblocksTunnelBeforeNotifyingConnections(t *testing.T) {
 		flush:        &MockWriter{},
 		session:      session,
 		ctx:          context.Background(),
-		edgePeerStop: make(chan struct{}, 2),
+		edgePeerStop: make(chan struct{}),
 		closeChan:    make(chan bool),
 	})
 	require.NoError(t, err)
@@ -646,4 +647,109 @@ func TestSession_CloseUnblocksTunnelBeforeNotifyingConnections(t *testing.T) {
 	}
 
 	assert.True(t, session.tunnelClosed)
+}
+
+type blockingPartialWriter struct {
+	writeStarted chan struct{}
+	releaseWrite chan struct{}
+	once         sync.Once
+	mu           sync.Mutex
+	written      [][]byte
+}
+
+func (w *blockingPartialWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.writeStarted) })
+	<-w.releaseWrite
+	w.mu.Lock()
+	cp := append([]byte(nil), p...)
+	w.written = append(w.written, cp)
+	w.mu.Unlock()
+	return len(p), nil
+}
+
+func (w *blockingPartialWriter) writesCount() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.written)
+}
+
+func TestSession_DeleteAPIServerConnectionWaitsForWriteAndRejectsLateWrites(t *testing.T) {
+	writer := &blockingPartialWriter{
+		writeStarted: make(chan struct{}),
+		releaseWrite: make(chan struct{}),
+	}
+	session := &Session{
+		sessionID:     "test-session",
+		tunnel:        newMockTunnel(),
+		apiServerConn: make(map[uint64]APIServerConnection),
+		apiConnlock:   &sync.RWMutex{},
+	}
+
+	metricsConn, err := session.AddAPIServerConnection(&StreamServer{}, &ContainerMetricsConnection{
+		writer:       writer,
+		session:      session,
+		ctx:          context.Background(),
+		edgePeerStop: make(chan struct{}, 2),
+		closeChan:    make(chan bool),
+	})
+	require.NoError(t, err)
+
+	proxyDone := make(chan error, 1)
+	go func() {
+		proxyDone <- session.ProxyTunnelMessageToApiserver(&stream.Message{
+			MessageType: stream.MessageTypeData,
+			ConnectID:   metricsConn.GetMessageID(),
+			Data:        []byte("metric-line\n"),
+		})
+	}()
+
+	select {
+	case <-writer.writeStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for WriteToAPIServer to start")
+	}
+
+	deleteDone := make(chan struct{})
+	go func() {
+		session.DeleteAPIServerConnection(metricsConn)
+		close(deleteDone)
+	}()
+
+	// Teardown of this connection must wait for its active write to finish.
+	select {
+	case <-deleteDone:
+		close(writer.releaseWrite)
+		t.Fatal("DeleteAPIServerConnection returned while WriteToAPIServer was still running")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// Other connections on the same session must still be able to add and delete cleanly.
+	otherDone := make(chan struct{})
+	go func() {
+		defer close(otherDone)
+		other, addErr := session.AddAPIServerConnection(&StreamServer{}, newMockAPIServerConnection())
+		if addErr == nil {
+			session.DeleteAPIServerConnection(other)
+		}
+	}()
+	select {
+	case <-otherDone:
+	case <-time.After(2 * time.Second):
+		close(writer.releaseWrite)
+		t.Fatal("other connection operations blocked while DeleteAPIServerConnection waited on conn 1 write")
+	}
+
+	close(writer.releaseWrite)
+	require.NoError(t, <-proxyDone)
+
+	select {
+	case <-deleteDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("DeleteAPIServerConnection did not return after WriteToAPIServer finished")
+	}
+
+	// Post-lookup/late writes after teardown must fail without calling the underlying writer.
+	_, err = metricsConn.WriteToAPIServer([]byte("late"))
+	require.ErrorIs(t, err, errConnectionClosed)
+	assert.Equal(t, 1, writer.writesCount())
 }
