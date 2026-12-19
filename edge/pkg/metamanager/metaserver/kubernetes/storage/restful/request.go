@@ -38,10 +38,10 @@ type Request struct {
 	Body   io.Reader
 }
 
-func LogsRequest(namespace string, podName string, containerName string, logsInfo common.LogsInfo) *Request {
+func LogsRequest(namespace string, podName string, containerName string, logsInfo common.LogsInfo) (*Request, error) {
 	queryString, err := structToQueryString(logsInfo)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	path := CONTAINERLOGS + "/" + namespace + "/" + podName + "/" + containerName
 	if queryString != "" {
@@ -50,7 +50,7 @@ func LogsRequest(namespace string, podName string, containerName string, logsInf
 	return &Request{
 		Method: http.MethodGet,
 		Path:   path,
-	}
+	}, nil
 }
 
 // structToQueryString converts a struct to a query string
@@ -83,9 +83,6 @@ func structToQueryString(s interface{}) (string, error) {
 }
 
 func (req *Request) RestfulRequest() (*http.Response, error) {
-	if req == nil {
-		return nil, fmt.Errorf("restful request cannot be nil")
-	}
 	var client http.Client
 	edgedAddress := config.Config.Edged.TailoredKubeletConfig.Address
 	edgedPort := config.Config.Edged.TailoredKubeletConfig.ReadOnlyPort

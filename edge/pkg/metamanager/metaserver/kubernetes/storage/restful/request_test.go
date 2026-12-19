@@ -1,5 +1,5 @@
 /*
-Copyright 2024 The KubeEdge Authors.
+Copyright 2026 The KubeEdge Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -63,7 +63,10 @@ func TestLogsRequest(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			req := LogsRequest(tt.namespace, tt.podName, tt.containerName, tt.logsInfo)
+			req, err := LogsRequest(tt.namespace, tt.podName, tt.containerName, tt.logsInfo)
+			if err != nil {
+				t.Fatalf("LogsRequest() unexpected error: %v", err)
+			}
 			if req == nil {
 				t.Fatalf("LogsRequest() returned nil")
 			}
@@ -82,14 +85,6 @@ func TestLogsRequest(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestRestfulRequest_NilReceiver(t *testing.T) {
-	var req *Request
-	_, err := req.RestfulRequest()
-	if err == nil {
-		t.Errorf("expected error when calling RestfulRequest on nil receiver, got nil")
 	}
 }
 
