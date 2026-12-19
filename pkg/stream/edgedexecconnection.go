@@ -20,6 +20,9 @@ type EdgedExecConnection struct {
 	URL      url.URL     `json:"url"`
 	Header   http.Header `json:"header"`
 	Method   string      `json:"method"`
+
+	// readGuard serializes CacheTunnelMessage with CloseReadChannel.
+	readGuard readChannelGuard
 }
 
 func (e *EdgedExecConnection) CreateConnectMessage() (*Message, error) {
@@ -39,11 +42,13 @@ func (e *EdgedExecConnection) String() string {
 }
 
 func (e *EdgedExecConnection) CacheTunnelMessage(msg *Message) {
-	e.ReadChan <- msg
+	if !e.readGuard.send(e.ReadChan, msg) {
+		klog.V(6).Infof("%s is closed, drop message type %s", e.String(), msg.MessageType.String())
+	}
 }
 
 func (e *EdgedExecConnection) CloseReadChannel() {
-	close(e.ReadChan)
+	e.readGuard.close(e.ReadChan)
 }
 
 func (e *EdgedExecConnection) CleanChannel() {
@@ -68,7 +73,7 @@ func (e *EdgedExecConnection) receiveFromCloudStream(con net.Conn, stop chan str
 		switch message.MessageType {
 		case MessageTypeRemoveConnect:
 			klog.V(6).Infof("%s receive remove client id %v", e.String(), message.ConnectID)
-			stop <- struct{}{}
+			signalStop(stop)
 		case MessageTypeData:
 			_, err := con.Write(message.Data)
 			klog.V(6).Infof("%s receive exec %v data ", e.String(), message.Data)
@@ -82,7 +87,7 @@ func (e *EdgedExecConnection) receiveFromCloudStream(con net.Conn, stop chan str
 
 func (e *EdgedExecConnection) write2CloudStream(tunnel SafeWriteTunneler, con net.Conn, stop chan struct{}) {
 	defer func() {
-		stop <- struct{}{}
+		signalStop(stop)
 	}()
 
 	var data [256]byte

@@ -36,6 +36,9 @@ type EdgedAttachConnection struct {
 	URL      url.URL     `json:"url"`
 	Header   http.Header `json:"header"`
 	Method   string      `json:"method"`
+
+	// readGuard serializes CacheTunnelMessage with CloseReadChannel.
+	readGuard readChannelGuard
 }
 
 func (ah *EdgedAttachConnection) CreateConnectMessage() (*Message, error) {
@@ -55,11 +58,13 @@ func (ah *EdgedAttachConnection) String() string {
 }
 
 func (ah *EdgedAttachConnection) CacheTunnelMessage(msg *Message) {
-	ah.ReadChan <- msg
+	if !ah.readGuard.send(ah.ReadChan, msg) {
+		klog.V(6).Infof("%s is closed, drop message type %s", ah.String(), msg.MessageType.String())
+	}
 }
 
 func (ah *EdgedAttachConnection) CloseReadChannel() {
-	close(ah.ReadChan)
+	ah.readGuard.close(ah.ReadChan)
 }
 
 func (ah *EdgedAttachConnection) CleanChannel() {
@@ -77,7 +82,7 @@ func (ah *EdgedAttachConnection) receiveFromCloudStream(con net.Conn, stop chan 
 		switch message.MessageType {
 		case MessageTypeRemoveConnect:
 			klog.V(6).Infof("%s receive remove client id %v", ah.String(), message.ConnectID)
-			stop <- struct{}{}
+			signalStop(stop)
 		case MessageTypeData:
 			_, err := con.Write(message.Data)
 			klog.V(6).Infof("%s receive attach %v data ", ah.String(), message.Data)
@@ -91,7 +96,7 @@ func (ah *EdgedAttachConnection) receiveFromCloudStream(con net.Conn, stop chan 
 
 func (ah *EdgedAttachConnection) write2CloudStream(tunnel SafeWriteTunneler, con net.Conn, stop chan struct{}) {
 	defer func() {
-		stop <- struct{}{}
+		signalStop(stop)
 	}()
 
 	var data [256]byte
