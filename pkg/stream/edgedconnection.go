@@ -62,3 +62,14 @@ func (g *readChannelGuard) close(ch chan *Message) {
 		close(ch)
 	}
 }
+
+// signalStop asks Serve to stop without blocking. Stop has room for the first
+// signal, and Serve reads only one, so a signal that does not fit is not needed.
+// A blocking send here would leave the goroutine stuck forever once Serve has
+// returned, and a stuck receiver stops draining ReadChan.
+func signalStop(stop chan struct{}) {
+	select {
+	case stop <- struct{}{}:
+	default:
+	}
+}

@@ -77,7 +77,7 @@ func (ms *EdgedMetricsConnection) receiveFromCloudStream(stop chan struct{}) {
 	for mess := range ms.ReadChan {
 		if mess.MessageType == MessageTypeRemoveConnect {
 			klog.Infof("receive remove client id %v", mess.ConnectID)
-			stop <- struct{}{}
+			signalStop(stop)
 		}
 	}
 	klog.V(6).Infof("%s read channel closed", ms.String())
@@ -85,7 +85,7 @@ func (ms *EdgedMetricsConnection) receiveFromCloudStream(stop chan struct{}) {
 
 func (ms *EdgedMetricsConnection) write2CloudStream(tunnel SafeWriteTunneler, resp *http.Response, stop chan struct{}) {
 	defer func() {
-		stop <- struct{}{}
+		signalStop(stop)
 	}()
 	scan := bufio.NewScanner(resp.Body)
 	for scan.Scan() {

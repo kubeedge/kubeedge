@@ -73,7 +73,7 @@ func (e *EdgedExecConnection) receiveFromCloudStream(con net.Conn, stop chan str
 		switch message.MessageType {
 		case MessageTypeRemoveConnect:
 			klog.V(6).Infof("%s receive remove client id %v", e.String(), message.ConnectID)
-			stop <- struct{}{}
+			signalStop(stop)
 		case MessageTypeData:
 			_, err := con.Write(message.Data)
 			klog.V(6).Infof("%s receive exec %v data ", e.String(), message.Data)
@@ -87,7 +87,7 @@ func (e *EdgedExecConnection) receiveFromCloudStream(con net.Conn, stop chan str
 
 func (e *EdgedExecConnection) write2CloudStream(tunnel SafeWriteTunneler, con net.Conn, stop chan struct{}) {
 	defer func() {
-		stop <- struct{}{}
+		signalStop(stop)
 	}()
 
 	var data [256]byte
