@@ -17,6 +17,7 @@ limitations under the License.
 package cloudstream
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -26,6 +27,9 @@ import (
 
 	"github.com/kubeedge/kubeedge/pkg/stream"
 )
+
+// errConnectionNotFound means that the handler of the connection has returned: its client has gone.
+var errConnectionNotFound = errors.New("can not find apiServer connection")
 
 // Session indicates one tunnel connection (default websocket) from edgecore
 // And multiple kube-apiserver initiated requests to this edgecore
@@ -42,6 +46,42 @@ type Session struct {
 	// apiServerConn indicates a connection request made by multiple apiserver to one edgecore
 	apiServerConn map[uint64]APIServerConnection
 	apiConnlock   *sync.RWMutex
+
+	// droppedMessages counts the data messages of each connection that did not reach its client, and
+	// endedConnections holds the ids that the edge ended last. Only Serve uses them.
+	droppedMessages  map[uint64]int
+	endedConnections endedConnections
+}
+
+// endedConnectionsKept bounds the ids remembered after the edge ends them. Their late data comes within
+// milliseconds, so this only needs to cover the connections that end in that time.
+const endedConnectionsKept = 256
+
+// endedConnections is a fixed-size set of the connection ids that the edge ended last.
+type endedConnections struct {
+	ids  map[uint64]struct{}
+	ring [endedConnectionsKept]uint64
+	next int
+}
+
+func (e *endedConnections) add(id uint64) {
+	if e.ids == nil {
+		e.ids = make(map[uint64]struct{}, endedConnectionsKept)
+	}
+	if _, ok := e.ids[id]; ok {
+		return
+	}
+	if len(e.ids) == endedConnectionsKept {
+		delete(e.ids, e.ring[e.next])
+	}
+	e.ring[e.next] = id
+	e.next = (e.next + 1) % endedConnectionsKept
+	e.ids[id] = struct{}{}
+}
+
+func (e *endedConnections) has(id uint64) bool {
+	_, ok := e.ids[id]
+	return ok
 }
 
 func (s *Session) WriteMessageToTunnel(m *stream.Message) error {
@@ -78,10 +118,43 @@ func (s *Session) Serve() {
 			return
 		}
 
-		if err := s.ProxyTunnelMessageToApiserver(message); err != nil {
-			klog.Errorf("Proxy tunnel message [%s] to kube-apiserver error %v", message.String(), err)
-			continue
+		s.logDroppedMessage(message, s.ProxyTunnelMessageToApiserver(message))
+	}
+}
+
+// logDroppedMessage logs the first data message that a connection drops, and the total once the edge ends it.
+// After a client disconnects, the edge sends data until it learns of it, often more than a thousand messages,
+// and some may still come after it ended the connection.
+func (s *Session) logDroppedMessage(message *stream.Message, err error) {
+	id := message.ConnectID
+	switch message.MessageType {
+	case stream.MessageTypeData:
+		if err == nil {
+			return
 		}
+		if s.endedConnections.has(id) {
+			klog.V(4).Infof("%s: dropped data of apiServer connection id %v after the edge ended it", s.String(), id)
+			return
+		}
+		if s.droppedMessages == nil {
+			s.droppedMessages = make(map[uint64]int)
+		}
+		s.droppedMessages[id]++
+		if s.droppedMessages[id] > 1 {
+			return
+		}
+		if errors.Is(err, errConnectionNotFound) {
+			klog.Infof("%s: dropping the data of apiServer connection id %v, its client has gone", s.String(), id)
+		} else {
+			klog.Warningf("%s: dropping the data of apiServer connection id %v, the write to its client failed: %v", s.String(), id, err)
+		}
+	case stream.MessageTypeRemoveConnect:
+		s.endedConnections.add(id)
+		if n := s.droppedMessages[id]; n > 0 {
+			klog.Infof("%s: the edge ended apiServer connection id %v, dropped %d data messages", s.String(), id, n)
+			delete(s.droppedMessages, id)
+		}
+	default:
 	}
 }
 
@@ -90,7 +163,7 @@ func (s *Session) ProxyTunnelMessageToApiserver(message *stream.Message) error {
 	defer s.apiConnlock.RUnlock()
 	kubeCon, ok := s.apiServerConn[message.ConnectID]
 	if !ok {
-		return fmt.Errorf("can not find apiServer connection id %v in %v",
+		return fmt.Errorf("%w id %v in %v", errConnectionNotFound,
 			message.ConnectID, s.String())
 	}
 	switch message.MessageType {
