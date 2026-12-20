@@ -161,31 +161,31 @@ func (dcs *DMIClients) getDMIClientByProtocol(protocol string) (*DMIClient, erro
 // that the mapper corresponding to the sockPath does not need to be re-registered; otherwise, the DMIClient for
 // that protocol will be created normally.
 func (dcs *DMIClients) CreateDMIClient(protocol, sockPath string, tryConnect bool) error {
-	dc, err := dcs.getDMIClientByProtocol(protocol)
-	if err == nil {
-		dcs.mutex.Lock()
+	dcs.mutex.Lock()
+	if dc, ok := dcs.clients[protocol]; ok {
 		dc.protocol = protocol
 		dc.socket = sockPath
 		dcs.mutex.Unlock()
 		return nil
 	}
+	dcs.mutex.Unlock()
 
-	dc = &DMIClient{
+	dc := &DMIClient{
 		protocol: protocol,
 		socket:   sockPath,
 	}
 	if tryConnect {
 		defer dc.close()
-		err = dc.connect()
-		if err != nil {
+		if err := dc.connect(); err != nil {
 			return fmt.Errorf("fail to connect the mapper app for protocol %s with socket %s: %v", protocol, sockPath, err)
 		}
 	}
 	dcs.mutex.Lock()
 	defer dcs.mutex.Unlock()
-	c, ok := dcs.clients[protocol]
-	if ok {
-		c.close()
+	if existing, ok := dcs.clients[protocol]; ok {
+		existing.protocol = protocol
+		existing.socket = sockPath
+		return nil
 	}
 	dcs.clients[protocol] = dc
 	klog.V(3).Infof("created dmi client for protocol %s with socket %s successfully", protocol, sockPath)
@@ -193,13 +193,21 @@ func (dcs *DMIClients) CreateDMIClient(protocol, sockPath string, tryConnect boo
 }
 
 func (dcs *DMIClients) getDMIClientConn(protocol string) (*DMIClient, error) {
-	dc, err := dcs.getDMIClientByProtocol(protocol)
-	if err != nil {
-		return nil, err
+	dcs.mutex.Lock()
+	registered, ok := dcs.clients[protocol]
+	if !ok {
+		dcs.mutex.Unlock()
+		return nil, fmt.Errorf("fail to get dmi client of protocol %s", protocol)
 	}
+	// Snapshot protocol/socket into a per-call client so concurrent RPCs and
+	// CreateDMIClient socket updates do not race on shared Conn/Client/Ctx fields.
+	dc := &DMIClient{
+		protocol: registered.protocol,
+		socket:   registered.socket,
+	}
+	dcs.mutex.Unlock()
 
-	err = dc.connect()
-	if err != nil {
+	if err := dc.connect(); err != nil {
 		return nil, err
 	}
 	return dc, nil
