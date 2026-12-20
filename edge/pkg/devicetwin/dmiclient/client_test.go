@@ -518,19 +518,22 @@ func TestRegisterDevice_Concurrent(t *testing.T) {
 	sock, cleanup := startUnixServer(t, fake)
 	defer cleanup()
 
+	dcs := freshClients()
+	assert.NoError(t, dcs.CreateDMIClient("modbus", sock, false))
+
 	var wg sync.WaitGroup
 	for i := 0; i < 10; i++ {
-		wg.Add(1)
+		wg.Add(2)
 		go func(i int) {
 			defer wg.Done()
-			// Each goroutine gets its own DMIClients instance to avoid
-			// the shared DMIClient.Client being nilled by dc.close() in
-			// one goroutine while another goroutine is mid-RPC.
-			dcs := freshClients()
-			dcs.clients["modbus"] = &DMIClient{protocol: "modbus", socket: sock}
 			err := dcs.RegisterDevice(newDevice(fmt.Sprintf("dev%d", i), "default", "modbus"))
 			assert.NoError(t, err)
 		}(i)
+		go func() {
+			defer wg.Done()
+			err := dcs.CreateDMIClient("modbus", sock, false)
+			assert.NoError(t, err)
+		}()
 	}
 	wg.Wait()
 }
