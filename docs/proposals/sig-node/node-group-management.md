@@ -170,18 +170,18 @@ type Overriders struct {
 	// ImageOverriders represents the rules dedicated to handling image overrides.
 	// +optional
 	ImageOverriders []ImageOverrider `json:"imageOverriders,omitempty"`
-	// EnvOverrides will override the env field of the container
+	// EnvOverriders will override the env field of the container
 	// +optional
-	EnvOverrides []EnvOverrider `json:"envOverrides,omitempty"`
+	EnvOverriders []EnvOverrider `json:"envOverriders,omitempty"`
 	// CommandOverriders represents the rules dedicated to handling container command
 	// +optional
 	CommandOverriders []CommandArgsOverrider `json:"commandOverriders,omitempty"`
 	// ArgsOverriders represents the rules dedicated to handling container args
 	// +optional
 	ArgsOverriders []CommandArgsOverrider `json:"argsOverriders,omitempty"`
-	// ResourcesOverrides will override the resources field of the container
+	// ResourcesOverriders will override the resources field of the container
 	// +optional
-	ResourcesOverrides []ResourcesOverrider `json:"resourcesOverrides,omitempty"`
+	ResourcesOverriders []ResourcesOverrider `json:"resourcesOverriders,omitempty"`
 }
 
 // CommandArgsOverrider represents the rules dedicated to handling command/args overrides.
@@ -370,11 +370,9 @@ const (
 * Apply the EdgeApplication resource and check its status. 
 
 ### Example
-We give an example of how to use NodeGroup and PropagationPolicy APIs. 
+This example deploys nginx to two node groups. It assumes two edge nodes have the label `location: hangzhou` and three have `location: beijing`.
 
-Assuming that we have 5 nodes at edge, 2 in Hangzhou and 3 in Beijing, called NodeA, NodeB, NodeC, NodeD and NodeE respectively. NodeA and NodeB, which are located in Hangzhou, have the label `location: hangzhou`. NodeC, NodeD and NodeE, which are located in Beijing, have the label `location: beijing`. We want to apply a deployment called nginx, having 2 instances in Hangzhou and 3 instances in Beijing. And we want to use the service scope feature making them can only be reached when clients are in the same node group as the pod instance.
-
-First, we create nodegroups called beijing and hangzhou. The yaml is as follows:
+First, create a NodeGroup for each location.
 
 ```yaml
 apiVersion: apps.kubeedge.io/v1alpha1
@@ -388,19 +386,20 @@ spec:
 apiVersion: apps.kubeedge.io/v1alpha1
 kind: NodeGroup
 metadata:
-  name: beijing 
+  name: beijing
 spec:
   matchLabels:
     location: beijing
 ```
 
-Second, create the EdgeApplication resource. In this case, we want 2 pods to run in Hangzhou and 3 pods to run in Beijing. Also, we want these pods to use their local image registry and enable the service scope feature. Thus, we can apply the EdgeApplication like this:
+Next, create the EdgeApplication in the default namespace. Replace the two example registry names with local registries that serve `nginx:latest`.
 
 ```yaml
 apiVersion: apps.kubeedge.io/v1alpha1
 kind: EdgeApplication
 metadata:
-  name: nginx-app 
+  name: nginx-app
+  namespace: default
 spec:
   workloadTemplate:
     manifests:
@@ -408,7 +407,9 @@ spec:
       kind: Deployment
       metadata:
         name: nginx
+        namespace: default
       spec:
+        replicas: 1
         selector:
           matchLabels:
             app: nginx
@@ -420,12 +421,20 @@ spec:
             containers:
             - name: nginx
               image: nginx:latest
-            ports:
-            - containerPort: 80
+              ports:
+              - containerPort: 80
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  cpu: 200m
+                  memory: 256Mi
     - apiVersion: v1
       kind: Service
       metadata:
         name: nginx-service
+        namespace: default
       spec:
         selector:
           app: nginx
@@ -433,7 +442,7 @@ spec:
         - name: http
           protocol: TCP
           port: 80
-          targetPort: 8080
+          targetPort: 80
         type: LoadBalancer
   workloadScope:
     targetNodeGroups:
@@ -444,29 +453,29 @@ spec:
             - component: "Registry"
               operator: "replace"
               value: "hangzhou.registry.io"
-          envOverrides:
+          envOverriders:
             - containerName: "nginx"
               operator: "add"
               value:
-              	- name: "env1"
-              	  value: "test1"
+                - name: "env1"
+                  value: "test1"
           commandOverriders:
             - containerName: "nginx"
               operator: "add"
-              value: ["your-command-1"]
+              value: ["nginx"]
           argsOverriders:
             - containerName: "nginx"
               operator: "add"
-              value: ["your-args-1"]
-          resourcesOverrides:
+              value: ["-g", "daemon off;"]
+          resourcesOverriders:
             - containerName: "nginx"
               value:
                 limits:
-              	  cpu: 250m
-              	  memory: 512Mi
+                  cpu: 250m
+                  memory: 512Mi
                 requests:
-              	  cpu: 250m
-              	  memory: 512Mi
+                  cpu: 250m
+                  memory: 512Mi
       - name: beijing
         overriders:
           replicas: 3
@@ -475,9 +484,9 @@ spec:
               operator: "replace"
               value: "beijing.registry.io"
 ```
-Then two deployments called `nginx-hangzhou` and `nginx-beijing` will be created for hangzhou nodegroup and beijing nodegroup with `replicas: 2` and `replicas: 3` respectively. Pods running in hangzhou nodegroup will use the image `hangzhou.registry.io/nginx:latest` and pods running in beijing nodegroup will use the image `beijing.resistry.io/nginx:latest`. 
+The controller creates `nginx-hangzhou` with two replicas and `nginx-beijing` with three. Each Deployment uses its node group's registry. The Hangzhou override sets both requests and limits to `250m` of CPU and `512Mi` of memory.
 
-The service in the EdgeApplication will also be created and injected with label `groupmanagement.kubeedge.io/edgeapplication-name: nginx-app`. The endpointslice filter in the cloudcore will check the relative EdgeApplication when sending the endpointslice to the edgecore in some nodegroup. It will filter out endpoints not in that nodegroup. Then, clients running in hangzhou node group can only reach the 2 pod instances that are also running in hangzhou node group. The situation of beijing node group is the same.
+The controller annotates `nginx-service` with `apps.kubeedge.io/service-topology: range-nodegroup` to scope the Service to each node group.
 
 ## Plan
 ### Develop Plan
