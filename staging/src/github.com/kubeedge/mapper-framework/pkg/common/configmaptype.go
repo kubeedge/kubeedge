@@ -118,6 +118,7 @@ type DBConfig struct {
 	RedisClientConfig     json.RawMessage `json:"redisClientConfig"`
 	TDEngineClientConfig  json.RawMessage `json:"TDEngineClientConfig"`
 	MySQLClientConfig     json.RawMessage `json:"mysqlClientConfig"`
+	IoTDBClientConfig     json.RawMessage `json:"iotdbClientConfig"`
 }
 
 // Metadata is the metadata for data.
