@@ -620,7 +620,9 @@ func dealTwinCompare(returnResult *dttype.DealTwinResult, deviceID string, key s
 		if !ok {
 			// if reject the sync,  set the syncResult and then send the edge_updated msg
 			if dealType != RestDealType {
-				syncResult[key].Expected = &dttype.TwinValue{Value: twin.Expected.Value, Metadata: twin.Expected.Metadata}
+				if twin.Expected != nil {
+					syncResult[key].Expected = &dttype.TwinValue{Value: twin.Expected.Value, Metadata: twin.Expected.Metadata}
+				}
 				syncResult[key].ExpectedVersion = &dttype.TwinVersion{CloudVersion: twin.ExpectedVersion.CloudVersion, EdgeVersion: twin.ExpectedVersion.EdgeVersion}
 
 				syncOptional := *twin.Optional
@@ -688,7 +690,9 @@ func dealTwinCompare(returnResult *dttype.DealTwinResult, deviceID string, key s
 		ok, err := dealVersion(version, msgTwinActualVersion, dealType)
 		if !ok {
 			if dealType != RestDealType {
-				syncResult[key].Actual = &dttype.TwinValue{Value: twin.Actual.Value, Metadata: twin.Actual.Metadata}
+				if twin.Actual != nil {
+					syncResult[key].Actual = &dttype.TwinValue{Value: twin.Actual.Value, Metadata: twin.Actual.Metadata}
+				}
 				syncResult[key].ActualVersion = &dttype.TwinVersion{CloudVersion: twin.ActualVersion.CloudVersion, EdgeVersion: twin.ActualVersion.EdgeVersion}
 				syncOptional := *twin.Optional
 				syncResult[key].Optional = &syncOptional
