@@ -709,6 +709,31 @@ spec:
                                       type: object
                                   type: object
                               type: object
+                            iotdb:
+                              properties:
+                                iotdbClientConfig:
+                                  description: IoTDBClientConfig of the IoTDB server
+                                  properties:
+                                    addr:
+                                      description: addr of the IoTDB server, like
+                                        127.0.0.1:6667
+                                      type: string
+                                    database:
+                                      description: database of the IoTDB server
+                                      type: string
+                                    model:
+                                      description: |-
+                                        model of the IoTDB data model, either table or tree.
+                                        The default is table.
+                                      type: string
+                                    userName:
+                                      description: |-
+                                        user name of the IoTDB server
+                                        The password is read from the IOTDB_PASSWORD environment variable,
+                                        falling back to the PASSWORD environment variable.
+                                      type: string
+                                  type: object
+                              type: object
                             mysql:
                               properties:
                                 mysqlClientConfig:
