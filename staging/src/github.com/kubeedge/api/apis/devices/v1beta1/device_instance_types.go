@@ -188,6 +188,8 @@ type DBMethodConfig struct {
 	TDEngine *DBMethodTDEngine `json:"TDEngine,omitempty"`
 	// +optional
 	Mysql *DBMethodMySQL `json:"mysql,omitempty"`
+	// +optional
+	IoTDB *DBMethodIoTDB `json:"iotdb,omitempty"`
 }
 
 type DBMethodInfluxdb2 struct {
@@ -269,6 +271,30 @@ type MySQLClientConfig struct {
 	Database string `protobuf:"bytes,2,opt,name=database,proto3" json:"database,omitempty"`
 	// user name
 	UserName string `protobuf:"bytes,3,opt,name=userName,proto3" json:"userName,omitempty"`
+}
+
+type DBMethodIoTDB struct {
+	// IoTDBClientConfig of the IoTDB server
+	// +optional
+	IoTDBClientConfig *IoTDBClientConfig `json:"iotdbClientConfig,omitempty"`
+}
+
+type IoTDBClientConfig struct {
+	// addr of the IoTDB server, like 127.0.0.1:6667
+	// +optional
+	Addr string `json:"addr,omitempty"`
+	// database of the IoTDB server
+	// +optional
+	Database string `json:"database,omitempty"`
+	// user name of the IoTDB server
+	// The password is read from the IOTDB_PASSWORD environment variable,
+	// falling back to the PASSWORD environment variable.
+	// +optional
+	UserName string `json:"userName,omitempty"`
+	// model of the IoTDB data model, either table or tree.
+	// The default is table.
+	// +optional
+	Model string `json:"model,omitempty"`
 }
 
 type VisitorConfig struct {

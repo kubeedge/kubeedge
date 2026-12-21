@@ -274,6 +274,7 @@ message DBMethod{
     DBMethodRedis redis = 2;
     DBMethodTDEngine tdengine = 3;
     DBMethodMySQL mysql = 4;
+    DBMethodIoTDB iotdb = 5;
 }
 
 message DBMethodInfluxdb2{
@@ -338,6 +339,22 @@ message MySQLClientConfig{
     string database = 2;
     //user name
     string userName = 3;
+}
+
+message DBMethodIoTDB{
+    // the config of IoTDB database.
+    IoTDBClientConfig iotdbClientConfig = 1;
+}
+
+message IoTDBClientConfig{
+    // IoTDB address, like 127.0.0.1:6667
+    string addr = 1;
+    // database name
+    string database = 2;
+    // user name
+    string userName = 3;
+    // data model, either table or tree
+    string model = 4;
 }
 
 message DBMethodOTEL{

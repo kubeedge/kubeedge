@@ -14,6 +14,7 @@ import (
 	"k8s.io/klog/v2"
 
 	dbInflux "github.com/kubeedge/Template/data/dbmethod/influxdb2"
+	dbIotdb "github.com/kubeedge/Template/data/dbmethod/iotdb"
 	dbMysql "github.com/kubeedge/Template/data/dbmethod/mysql"
 	dbRedis "github.com/kubeedge/Template/data/dbmethod/redis"
 	dbTdengine "github.com/kubeedge/Template/data/dbmethod/tdengine"
@@ -249,6 +250,9 @@ func dbHandler(ctx context.Context, twin *common.Twin, client *driver.Customized
 
 	case "mysql":
 		dbMysql.DataHandler(ctx, twin, client, visitorConfig, dataModel)
+
+	case "iotdb":
+		dbIotdb.DataHandler(ctx, twin, client, visitorConfig, dataModel)
 	}
 }
 

@@ -23,6 +23,8 @@ mapper
 │ ├── dbmethod ----------------- Provider implement database interfaces to save data
 │ │ ├── influxdb2 -------------- Implementation of Time Series Database(InfluxDB)
 │ │ │ └── client.go ------------ WIP
+│ │ ├── iotdb ------------------ Implementation of Time Series Database(Apache IoTDB)
+│ │ │ └── client.go ------------ WIP
 │ │ └── redis  ----------------- Implementation of K/V Database(Redis)
 │ │     └── client.go ---------- WIP
 │ └── publish ------------------ Publisher implement push interfaces to push data,will add more protocols in the future
