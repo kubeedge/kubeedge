@@ -643,3 +643,43 @@ func TestConvertDeviceProperty(t *testing.T) {
 		})
 	}
 }
+
+func TestConvertDevicePropertyIoTDBPushMethod(t *testing.T) {
+	prop := &v1beta1.DeviceProperty{
+		Name: "temperature",
+		Visitors: v1beta1.VisitorConfig{
+			ConfigData: &v1beta1.CustomizedValue{
+				Data: map[string]interface{}{
+					"register": "1",
+				},
+			},
+		},
+		PushMethod: &v1beta1.PushMethod{
+			DBMethod: &v1beta1.DBMethodConfig{
+				IoTDB: &v1beta1.DBMethodIoTDB{
+					IoTDBClientConfig: &v1beta1.IoTDBClientConfig{
+						Addr:     "127.0.0.1:6667",
+						Database: "kubeedge",
+						UserName: "root",
+						Model:    "tree",
+					},
+				},
+			},
+		},
+	}
+
+	got, err := convertDeviceProperty(prop)
+	assert.NoError(t, err)
+	if !assert.NotNil(t, got) || !assert.NotNil(t, got.PushMethod) || !assert.NotNil(t, got.PushMethod.DbMethod) ||
+		!assert.NotNil(t, got.PushMethod.DbMethod.Iotdb) {
+		return
+	}
+	cfg := got.PushMethod.DbMethod.Iotdb.IotdbClientConfig
+	if !assert.NotNil(t, cfg) {
+		return
+	}
+	assert.Equal(t, "127.0.0.1:6667", cfg.Addr)
+	assert.Equal(t, "kubeedge", cfg.Database)
+	assert.Equal(t, "root", cfg.UserName)
+	assert.Equal(t, "tree", cfg.Model)
+}
