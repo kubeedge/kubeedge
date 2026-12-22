@@ -359,6 +359,16 @@ registerWithTaints:
 			},
 		},
 		{
+			name: "set one field of an existing list element to an empty value",
+			sets: []string{"registerWithTaints[0].effect="},
+			want: map[string]interface{}{
+				"clusterDNS": []interface{}{"10.96.0.10", "10.96.0.11"},
+				"registerWithTaints": []interface{}{
+					map[string]interface{}{"effect": "", "key": "node-role.kubernetes.io/edge"},
+				},
+			},
+		},
+		{
 			name: "append an element to an existing list",
 			sets: []string{"clusterDNS[2]=169.254.96.16"},
 			want: map[string]interface{}{
@@ -397,5 +407,141 @@ func TestMergeSetsToBytesEmptyData(t *testing.T) {
 	want := map[string]interface{}{"a": map[string]interface{}{"b": "c"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("MergeSetsToBytes() = %v, want %v", got, want)
+	}
+}
+
+func TestMergeSetsToBytesReplacesValuesOfAnotherType(t *testing.T) {
+	tests := []struct {
+		name string
+		data string
+		sets []string
+		want map[string]interface{}
+	}{
+		{
+			name: "map key under a null value",
+			data: "a:\n",
+			sets: []string{"a.b=v"},
+			want: map[string]interface{}{"a": map[string]interface{}{"b": "v"}},
+		},
+		{
+			name: "map key under a string",
+			data: "a: x\n",
+			sets: []string{"a.b=v"},
+			want: map[string]interface{}{"a": map[string]interface{}{"b": "v"}},
+		},
+		{
+			name: "map key under a list",
+			data: "a:\n- p\n- q\n",
+			sets: []string{"a.b=v"},
+			want: map[string]interface{}{"a": map[string]interface{}{"b": "v"}},
+		},
+		{
+			name: "nested map key under a string",
+			data: "a:\n  b: x\n  c: w\n",
+			sets: []string{"a.b.d=v"},
+			want: map[string]interface{}{"a": map[string]interface{}{"b": map[string]interface{}{"d": "v"}, "c": "w"}},
+		},
+		{
+			name: "list index under a null value",
+			data: "a:\n",
+			sets: []string{"a[0]=v"},
+			want: map[string]interface{}{"a": []interface{}{"v"}},
+		},
+		{
+			name: "list index under a map",
+			data: "a:\n  c: w\n",
+			sets: []string{"a[0]=v"},
+			want: map[string]interface{}{"a": []interface{}{"v"}},
+		},
+		{
+			name: "nested list index under a string element",
+			data: "a:\n- p\n- q\n",
+			sets: []string{"a[0][0]=v"},
+			want: map[string]interface{}{"a": []interface{}{[]interface{}{"v"}, "q"}},
+		},
+		{
+			name: "map key under a map in a list element",
+			data: "a:\n- b: x\n  c: w\n",
+			sets: []string{"a[0].b.d=v"},
+			want: map[string]interface{}{"a": []interface{}{map[string]interface{}{"b": map[string]interface{}{"d": "v"}, "c": "w"}}},
+		},
+		{
+			name: "list index under a string in a nested list",
+			data: "a:\n- - p\n  - q\n",
+			sets: []string{"a[0][1][0]=v"},
+			want: map[string]interface{}{"a": []interface{}{[]interface{}{"p", []interface{}{"v"}}}},
+		},
+		{
+			name: "map key of a list element that is a string",
+			data: "a:\n- p\n- q\n",
+			sets: []string{"a[1].b=v"},
+			want: map[string]interface{}{"a": []interface{}{"p", map[string]interface{}{"b": "v"}}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := MergeSetsToBytes([]byte(tt.data), tt.sets)
+			if err != nil {
+				t.Fatalf("MergeSetsToBytes() error = %v", err)
+			}
+			var got map[string]interface{}
+			if err := yaml.Unmarshal(out, &got); err != nil {
+				t.Fatalf("failed to unmarshal the result: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("MergeSetsToBytes() = %#v, want %#v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestMergeSetsToBytesFallsBackToThePreviousMerge(t *testing.T) {
+	tests := []struct {
+		name string
+		data string
+		sets []string
+		want map[string]interface{}
+	}{
+		{
+			name: "map key and then the same key in one set",
+			data: "a: p\n",
+			sets: []string{"a.b=v,a=x"},
+			want: map[string]interface{}{"a": "x"},
+		},
+		{
+			name: "list index and then the same key in one set",
+			data: "a: p\n",
+			sets: []string{"a[0]=v,a=x"},
+			want: map[string]interface{}{"a": "x"},
+		},
+		{
+			name: "a later set that cannot be parsed keeps the elements of an earlier set",
+			data: "b: s\n",
+			sets: []string{"a[0]=p", "b.c=v,b=x,a[1]=q"},
+			want: map[string]interface{}{"a": []interface{}{"p", "q"}, "b": "x"},
+		},
+		{
+			name: "a set with an empty key after a set that fills the map",
+			data: "a:\n  b: w\n",
+			sets: []string{"a.c=v", "a.=x"},
+			want: map[string]interface{}{"a": map[string]interface{}{"b": "w", "c": "v"}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := MergeSetsToBytes([]byte(tt.data), tt.sets)
+			if err != nil {
+				t.Fatalf("MergeSetsToBytes() error = %v", err)
+			}
+			var got map[string]interface{}
+			if err := yaml.Unmarshal(out, &got); err != nil {
+				t.Fatalf("failed to unmarshal the result: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("MergeSetsToBytes() = %#v, want %#v", got, tt.want)
+			}
+		})
 	}
 }
