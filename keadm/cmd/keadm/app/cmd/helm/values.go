@@ -130,21 +130,121 @@ func readFile(filePath string) ([]byte, error) {
 	return os.ReadFile(filePath)
 }
 
+// MergeSetsToBytes applies the --set values in sets to the YAML in data and
+// returns the result as YAML.
 func MergeSetsToBytes(data []byte, sets []string) ([]byte, error) {
-	valuesMap := make(map[string]interface{})
-	var originalMap map[string]interface{}
-	if err := yaml.Unmarshal(data, &originalMap); err != nil {
+	var valuesMap map[string]interface{}
+	if err := yaml.Unmarshal(data, &valuesMap); err != nil {
 		return nil, err
 	}
+	// Parse all the sets into an empty map first, as before, so that the same
+	// sets return an error. Merging this map into the values replaces a whole
+	// list for a set with a list index, so it is only used when the sets cannot
+	// be parsed into the values below.
+	setsMap := make(map[string]interface{})
 	for _, set := range sets {
-		if err := strvals.ParseInto(set, valuesMap); err != nil {
+		if err := strvals.ParseInto(set, setsMap); err != nil {
 			return nil, err
 		}
 	}
-	mergedMap := mergeMaps(originalMap, valuesMap)
+	mergedMap, ok := parseSetsIntoValues(valuesMap, sets)
+	if !ok {
+		mergedMap = mergeMaps(valuesMap, setsMap)
+	}
 	mergedData, err := yaml.Marshal(mergedMap)
 	if err != nil {
 		return nil, err
 	}
 	return mergedData, nil
+}
+
+// parseSetsIntoValues parses the sets into a copy of values, so that a set
+// with a list index changes that element and keeps the rest of the list.
+// strvals cannot parse a set into a value of another type, such as a.b=1 when
+// a is null or a string, so those values are removed first and the set
+// replaces them. It returns false if a set still cannot be parsed.
+func parseSetsIntoValues(values map[string]interface{}, sets []string) (map[string]interface{}, bool) {
+	merged, _ := copyValues(values).(map[string]interface{})
+	for _, set := range sets {
+		parsed, err := strvals.Parse(set)
+		if err != nil {
+			return nil, false
+		}
+		removeConflictingValues(merged, parsed)
+		if err := strvals.ParseInto(set, merged); err != nil {
+			return nil, false
+		}
+	}
+	return merged, true
+}
+
+// copyValues returns a copy of v in which the maps and lists are copied, so
+// that changing the copy does not change v.
+func copyValues(v interface{}) interface{} {
+	switch v := v.(type) {
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(v))
+		for k, e := range v {
+			out[k] = copyValues(e)
+		}
+		return out
+	case []interface{}:
+		out := make([]interface{}, len(v))
+		for i, e := range v {
+			out[i] = copyValues(e)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// removeConflictingValues removes the values in dst that the values in src
+// cannot be parsed into: a value that is not a map where src has a map, and a
+// value that is not a list where src has a list.
+func removeConflictingValues(dst, src map[string]interface{}) {
+	for k, sv := range src {
+		dv, ok := dst[k]
+		if !ok {
+			continue
+		}
+		switch sv := sv.(type) {
+		case map[string]interface{}:
+			if dm, ok := dv.(map[string]interface{}); ok {
+				removeConflictingValues(dm, sv)
+			} else {
+				delete(dst, k)
+			}
+		case []interface{}:
+			if dl, ok := dv.([]interface{}); ok {
+				removeConflictingListValues(dl, sv)
+			} else {
+				delete(dst, k)
+			}
+		}
+	}
+}
+
+// removeConflictingListValues does the same as removeConflictingValues for the
+// elements of a list, setting an element that is not a list where src has a
+// list to nil. An element that is not a map where src has a map does not need
+// to be changed, because strvals replaces it.
+func removeConflictingListValues(dst, src []interface{}) {
+	for i, sv := range src {
+		if i >= len(dst) {
+			return
+		}
+		switch sv := sv.(type) {
+		case map[string]interface{}:
+			if dm, ok := dst[i].(map[string]interface{}); ok {
+				removeConflictingValues(dm, sv)
+			}
+		case []interface{}:
+			if dl, ok := dst[i].([]interface{}); ok {
+				removeConflictingListValues(dl, sv)
+			} else {
+				dst[i] = nil
+			}
+		}
+	}
 }
