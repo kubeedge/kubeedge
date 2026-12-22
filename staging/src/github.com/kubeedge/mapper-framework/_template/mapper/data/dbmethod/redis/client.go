@@ -12,12 +12,9 @@ import (
 	"github.com/kubeedge/mapper-framework/pkg/common"
 )
 
-var (
-	RedisCli *redis.Client
-)
-
 type DataBaseConfig struct {
 	RedisClientConfig *RedisClientConfig
+	client            *redis.Client
 }
 
 type RedisClientConfig struct {
@@ -39,14 +36,14 @@ func NewDataBaseClient(config json.RawMessage) (*DataBaseConfig, error) {
 func (d *DataBaseConfig) InitDbClient() error {
 	var password string
 	password = os.Getenv("PASSWORD")
-	RedisCli = redis.NewClient(&redis.Options{
+	d.client = redis.NewClient(&redis.Options{
 		Addr:         d.RedisClientConfig.Addr,
 		Password:     password,
 		DB:           d.RedisClientConfig.DB,
 		PoolSize:     d.RedisClientConfig.PoolSize,
 		MinIdleConns: d.RedisClientConfig.MinIdleConns,
 	})
-	pong, err := RedisCli.Ping(context.Background()).Result()
+	pong, err := d.client.Ping(context.Background()).Result()
 	if err != nil {
 		klog.Errorf("init redis database failed, err = %v", err)
 		return err
@@ -56,7 +53,7 @@ func (d *DataBaseConfig) InitDbClient() error {
 }
 
 func (d *DataBaseConfig) CloseSession() {
-	err := RedisCli.Close()
+	err := d.client.Close()
 	if err != nil {
 		klog.V(4).Info("close database failed")
 	}
@@ -74,7 +71,7 @@ func (d *DataBaseConfig) AddData(data *common.DataModel) error {
 		return err
 	}
 	// Add data to ordered set. If the ordered set does not exist, it will be created.
-	_, err = RedisCli.ZAdd(ctx, data.DeviceName, &redis.Z{
+	_, err = d.client.ZAdd(ctx, data.DeviceName, &redis.Z{
 		Score:  float64(data.TimeStamp),
 		Member: deviceData,
 	}).Result()
@@ -88,7 +85,7 @@ func (d *DataBaseConfig) AddData(data *common.DataModel) error {
 func (d *DataBaseConfig) GetDataByDeviceID(deviceID string) ([]*common.DataModel, error) {
 	ctx := context.Background()
 
-	dataJSON, err := RedisCli.ZRevRange(ctx, deviceID, 0, -1).Result()
+	dataJSON, err := d.client.ZRevRange(ctx, deviceID, 0, -1).Result()
 	if err != nil {
 		klog.V(4).Infof("fail query data for deviceName,err:%v", err)
 	}
