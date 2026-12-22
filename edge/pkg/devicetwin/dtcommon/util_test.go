@@ -22,6 +22,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -605,7 +606,7 @@ func TestConvertDeviceProperty(t *testing.T) {
 				Visitors: v1beta1.VisitorConfig{
 					ConfigData: &v1beta1.CustomizedValue{
 						Data: map[string]interface{}{
-							"bad": map[string]interface{}{},
+							"bad": struct{}{},
 						},
 					},
 				},
@@ -641,5 +642,37 @@ func TestConvertDeviceProperty(t *testing.T) {
 			assert.NotNil(t, got)
 			assert.Equal(t, tt.prop.Name, got.Name)
 		})
+	}
+}
+
+func TestConvertDeviceNestedConfigData(t *testing.T) {
+	data := map[string]interface{}{
+		"serial":   map[string]interface{}{"port": "/dev/ttyS0", "baud": float64(9600)},
+		"slaveIDs": []interface{}{float64(1), float64(2)},
+		"password": nil,
+	}
+	got, err := ConvertDevice(&v1beta1.Device{
+		Spec: v1beta1.DeviceSpec{
+			Protocol: v1beta1.ProtocolConfig{ConfigData: &v1beta1.CustomizedValue{Data: data}},
+			Properties: []v1beta1.DeviceProperty{
+				{Visitors: v1beta1.VisitorConfig{ConfigData: &v1beta1.CustomizedValue{Data: data}}},
+			},
+		},
+	})
+	if !assert.NoError(t, err) {
+		return
+	}
+
+	for _, converted := range []map[string]*anypb.Any{
+		got.Spec.Protocol.ConfigData.Data,
+		got.Spec.Properties[0].Visitors.ConfigData.Data,
+	} {
+		decoded := map[string]interface{}{}
+		for k, v := range converted {
+			value := &structpb.Value{}
+			assert.NoError(t, v.UnmarshalTo(value))
+			decoded[k] = value.AsInterface()
+		}
+		assert.Equal(t, data, decoded)
 	}
 }

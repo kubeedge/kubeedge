@@ -26,6 +26,7 @@ import (
 
 	"github.com/golang/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
@@ -124,6 +125,13 @@ func DecodeAnyValue(value *anypb.Any) (interface{}, error) {
 			return decodeWrapperValue(value, &wrapperspb.BoolValue{})
 		case "google.protobuf.Int64Value":
 			return decodeWrapperValue(value, &wrapperspb.Int64Value{})
+		case "google.protobuf.Value":
+			// nested objects, lists and null
+			v := &structpb.Value{}
+			if err := value.UnmarshalTo(v); err != nil {
+				return nil, fmt.Errorf("unmarshal value error: %v", err)
+			}
+			return v.AsInterface(), nil
 		default:
 			return nil, fmt.Errorf("unknown type : %s", messageTypeName)
 		}
