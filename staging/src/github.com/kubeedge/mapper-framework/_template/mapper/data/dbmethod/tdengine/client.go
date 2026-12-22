@@ -15,12 +15,9 @@ import (
 	"github.com/kubeedge/mapper-framework/pkg/common"
 )
 
-var (
-	DB *sql.DB
-)
-
 type DataBaseConfig struct {
 	TDEngineClientConfig *TDEngineClientConfig `json:"config,omitempty"`
+	db                   *sql.DB
 }
 type TDEngineClientConfig struct {
 	Addr   string `json:"addr,omitempty"`
@@ -42,7 +39,7 @@ func (d *DataBaseConfig) InitDbClient() error {
 	password := os.Getenv("PASSWORD")
 	dsn := fmt.Sprintf("%s:%s@http(%s)/%s", username, password, d.TDEngineClientConfig.Addr, d.TDEngineClientConfig.DBName)
 	var err error
-	DB, err = sql.Open("taosRestful", dsn)
+	d.db, err = sql.Open("taosRestful", dsn)
 	if err != nil {
 		klog.Errorf("init TDEngine db fail, err= %v:", err)
 	}
@@ -51,7 +48,7 @@ func (d *DataBaseConfig) InitDbClient() error {
 }
 
 func (d *DataBaseConfig) CloseSessio() {
-	err := DB.Close()
+	err := d.db.Close()
 	if err != nil {
 		klog.Errorf("close TDEngine failed")
 	}
@@ -70,7 +67,7 @@ func (d *DataBaseConfig) AddData(data *common.DataModel) error {
 	insertSQL := fmt.Sprintf("INSERT INTO %s USING %s TAGS ('%s') VALUES('%v','%s', '%s', '%s', '%s');",
 		legalTag, legalTable, legalTag, datatime, tableName, data.PropertyName, data.Value, data.Type)
 
-	rows, _ := DB.Query(stableName)
+	rows, _ := d.db.Query(stableName)
 	defer rows.Close()
 
 	if err := rows.Err(); err != nil {
@@ -79,16 +76,16 @@ func (d *DataBaseConfig) AddData(data *common.DataModel) error {
 
 	switch rows.Next() {
 	case false:
-		_, err := DB.Exec(stable)
+		_, err := d.db.Exec(stable)
 		if err != nil {
 			klog.Errorf("create stable failed %v\n", err)
 		}
-		_, err = DB.Exec(insertSQL)
+		_, err = d.db.Exec(insertSQL)
 		if err != nil {
 			klog.Errorf("failed add data to TdEngine:%v", err)
 		}
 	case true:
-		_, err := DB.Exec(insertSQL)
+		_, err := d.db.Exec(insertSQL)
 		if err != nil {
 			klog.Errorf("failed add data to TdEngine:%v", err)
 		}
@@ -100,7 +97,7 @@ func (d *DataBaseConfig) AddData(data *common.DataModel) error {
 }
 func (d *DataBaseConfig) GetDataByDeviceID(deviceID string) ([]*common.DataModel, error) {
 	querySql := fmt.Sprintf("SELECT ts, deviceid, propertyname, data, type FROM %s", deviceID)
-	rows, err := DB.Query(querySql)
+	rows, err := d.db.Query(querySql)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +129,7 @@ func (d *DataBaseConfig) GetDataByTimeRange(deviceID string, start int64, end in
 	//Query data within a specified time range
 	querySQL := fmt.Sprintf("SELECT ts, deviceid, propertyname, data, type FROM %s WHERE ts >= '%s' AND ts <= '%s'", legalTable, startTime, endTime)
 	fmt.Println(querySQL)
-	rows, err := DB.Query(querySQL)
+	rows, err := d.db.Query(querySQL)
 	if err != nil {
 		return nil, err
 	}

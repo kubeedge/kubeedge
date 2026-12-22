@@ -29,12 +29,9 @@ import (
 	"github.com/kubeedge/mapper-framework/pkg/common"
 )
 
-var (
-	DB *sql.DB
-)
-
 type DataBaseConfig struct {
 	MySQLClientConfig *MySQLClientConfig `json:"mysqlClientConfig"`
+	db                *sql.DB
 }
 
 type MySQLClientConfig struct {
@@ -61,7 +58,7 @@ func (d *DataBaseConfig) InitDbClient() error {
 	dataBase := d.MySQLClientConfig.Database
 	dataSourceName := fmt.Sprintf("%s:%s@tcp(%s)/%s", usrName, password, addr, dataBase)
 	var err error
-	DB, err = sql.Open("mysql", dataSourceName)
+	d.db, err = sql.Open("mysql", dataSourceName)
 	if err != nil {
 		return fmt.Errorf("connection to %s of mysql failed with err:%v", dataBase, err)
 	}
@@ -70,7 +67,7 @@ func (d *DataBaseConfig) InitDbClient() error {
 }
 
 func (d *DataBaseConfig) CloseSession() {
-	err := DB.Close()
+	err := d.db.Close()
 	if err != nil {
 		klog.Errorf("close mysql failed with err:%v", err)
 	}
@@ -81,12 +78,12 @@ func (d *DataBaseConfig) AddData(data *common.DataModel) error {
 	datatime := time.Unix(data.TimeStamp/1e3, 0).Format("2006-01-02 15:04:05")
 
 	createTable := fmt.Sprintf("CREATE TABLE IF NOT EXISTS `%s` (id INT AUTO_INCREMENT PRIMARY KEY, ts  DATETIME NOT NULL,field TEXT)", tableName)
-	_, err := DB.Exec(createTable)
+	_, err := d.db.Exec(createTable)
 	if err != nil {
 		return fmt.Errorf("create table into mysql failed with err:%v", err)
 	}
 
-	stmt, err := DB.Prepare(fmt.Sprintf("INSERT INTO `%s` (ts,field) VALUES (?,?)", tableName))
+	stmt, err := d.db.Prepare(fmt.Sprintf("INSERT INTO `%s` (ts,field) VALUES (?,?)", tableName))
 	if err != nil {
 		return fmt.Errorf("prepare parament failed with err:%v", err)
 	}
