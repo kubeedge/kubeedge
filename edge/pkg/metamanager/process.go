@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -30,6 +31,10 @@ const (
 	CloudControllerModel = "edgecontroller"
 	errNotConnected      = "not connected"
 )
+
+// pendingEdgedPodDeletes holds the IDs of pod deletes that edged sent to
+// metamanager in sync mode and that are waiting for the cloud's response.
+var pendingEdgedPodDeletes sync.Map
 
 func feedbackError(err error, request model.Message) {
 	errResponse := model.NewErrorMessage(&request, err.Error()).SetRoute(modules.MetaManagerModuleName, request.GetGroup())
@@ -304,6 +309,12 @@ func (m *metaManager) processResponse(message model.Message) {
 	}
 	// Notify edged if the data is coming from cloud
 	if message.GetSource() == CloudControllerModel {
+		if _, ok := pendingEdgedPodDeletes.LoadAndDelete(message.GetParentID()); ok {
+			// This answers a sync pod delete from edged, so reply to the
+			// waiting caller instead of sending edged a new message.
+			sendToEdged(&message, true)
+			return
+		}
 		sendToEdged(&message, message.IsSync())
 	} else {
 		// Send to cloud if the update request is coming from edged
@@ -317,6 +328,11 @@ func (m *metaManager) processDelete(message model.Message) {
 	if resType == model.ResourceTypePod && message.GetSource() == modules.EdgedModuleName {
 		// if pod is deleted in K8s, then a new delete message will be sent to edge
 		sendToCloud(&message)
+		if message.IsSync() {
+			// edged is waiting for a response. Remember the request so the
+			// cloud's response can be sent back to it (see processResponse).
+			pendingEdgedPodDeletes.Store(message.GetID(), struct{}{})
+		}
 		return
 	}
 
