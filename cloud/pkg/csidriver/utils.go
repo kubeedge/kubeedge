@@ -26,7 +26,6 @@ import (
 	"sync"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
-	"github.com/kubernetes-csi/csi-lib-utils/protosanitizer"
 	"golang.org/x/net/context"
 	"google.golang.org/grpc"
 	"k8s.io/klog/v2"
@@ -125,14 +124,28 @@ func parseEndpoint(ep string) (string, string, error) {
 	return "", "", fmt.Errorf("invalid endpoint: %v", ep)
 }
 
+// volumeOf returns the volume ID, or name, of a CSI request or response. The
+// rest may hold credentials: CSI marks secrets, but not the volume and publish
+// contexts.
+func volumeOf(msg interface{}) string {
+	switch m := msg.(type) {
+	case interface{ GetVolumeId() string }:
+		return m.GetVolumeId()
+	case *csi.CreateVolumeRequest:
+		return m.GetName()
+	case *csi.CreateVolumeResponse:
+		return m.GetVolume().GetVolumeId()
+	}
+	return ""
+}
+
 func logGRPC(ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
-	klog.Infof("grpc call: %s", info.FullMethod)
-	klog.Infof("grpc request: %+v", protosanitizer.StripSecrets(req))
+	klog.Infof("grpc call: %s, volume: %q", info.FullMethod, volumeOf(req))
 	resp, err := handler(ctx, req)
 	if err != nil {
 		klog.Errorf("grpc error: %v", err)
 	} else {
-		klog.Infof("grpc response: %+v", protosanitizer.StripSecrets(resp))
+		klog.Infof("grpc call done: %s, volume: %q", info.FullMethod, volumeOf(resp))
 	}
 	return resp, err
 }

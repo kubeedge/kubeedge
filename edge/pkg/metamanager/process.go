@@ -398,7 +398,6 @@ func (m *metaManager) processRemote(message model.Message) {
 				feedbackResponse(&message, originalID, &resp)
 				return
 			}
-			klog.V(4).Infof("process remote objResp: %+v", mapContent["Object"])
 			respDB.Content = mapContent["Object"]
 		}
 		if err := m.handleMessage(&respDB); err != nil {

@@ -578,7 +578,7 @@ func (e *edged) createVolume(content []byte) (interface{}, error) {
 		klog.Errorf("create volume error: %v", err)
 		return nil, err
 	}
-	klog.V(4).Infof("end create volume: %s result: %v", req.Name, res)
+	klog.V(4).Infof("end create volume: %s", req.Name)
 	return res, nil
 }
 
@@ -614,7 +614,7 @@ func (e *edged) controllerPublishVolume(content []byte) (interface{}, error) {
 		klog.Errorf("controller publish volume error: %v", err)
 		return nil, err
 	}
-	klog.V(4).Infof("end controller publish volume:: %s result: %v", req.VolumeId, res)
+	klog.V(4).Infof("end controller publish volume: %s", req.VolumeId)
 	return res, nil
 }
 

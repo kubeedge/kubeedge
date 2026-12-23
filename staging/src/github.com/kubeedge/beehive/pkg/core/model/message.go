@@ -266,8 +266,9 @@ func (msg *Message) GetDestination() string {
 	return msg.Router.Destination
 }
 
-// String the content that you want to send
-func (msg *Message) String() string {
+// String describes the message without its content, which may hold secrets.
+// The value receiver makes %v and %+v use it for both Message and *Message.
+func (msg Message) String() string {
 	var buffer bytes.Buffer
 	buffer.WriteString("MessageID: " + msg.GetID())
 	buffer.WriteString(" ParentID: " + msg.GetParentID())

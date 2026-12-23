@@ -300,7 +300,6 @@ github.com/golang-jwt/jwt/v5
 github.com/golang/mock/gomock
 # github.com/golang/protobuf v1.5.4
 ## explicit; go 1.17
-github.com/golang/protobuf/descriptor
 github.com/golang/protobuf/jsonpb
 github.com/golang/protobuf/proto
 github.com/golang/protobuf/protoc-gen-go/descriptor
@@ -550,9 +549,6 @@ github.com/kubeedge/beehive/pkg/core/socket/wrapper
 github.com/kubeedge/beehive/pkg/core/socket/wrapper/packer
 github.com/kubeedge/beehive/pkg/core/socket/wrapper/reader
 github.com/kubeedge/beehive/pkg/core/socket/wrapper/writer
-# github.com/kubernetes-csi/csi-lib-utils v0.6.1
-## explicit
-github.com/kubernetes-csi/csi-lib-utils/protosanitizer
 # github.com/lann/builder v0.0.0-20180802200727-47ae307949d0
 ## explicit
 github.com/lann/builder
