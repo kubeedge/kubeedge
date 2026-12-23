@@ -71,7 +71,7 @@ func (e *EdgedExecConnection) receiveFromCloudStream(con net.Conn, stop chan str
 			stop <- struct{}{}
 		case MessageTypeData:
 			_, err := con.Write(message.Data)
-			klog.V(6).Infof("%s receive exec %v data ", e.String(), message.Data)
+			klog.V(6).Infof("%s receive exec data, length %d", e.String(), len(message.Data))
 			if err != nil {
 				klog.Errorf("failed to write, err: %v", err)
 			}
@@ -99,7 +99,7 @@ func (e *EdgedExecConnection) write2CloudStream(tunnel SafeWriteTunneler, con ne
 			klog.Errorf("%v failed to write to tunnel, msg: %+v, err: %v", e.String(), msg, err)
 			return
 		}
-		klog.V(6).Infof("%v write exec data %v", e.String(), data[:n])
+		klog.V(6).Infof("%v write exec data, length %d", e.String(), n)
 	}
 }
 

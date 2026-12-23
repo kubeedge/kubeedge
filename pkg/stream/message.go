@@ -90,11 +90,7 @@ func ReadMessageFromTunnel(r io.Reader) (*Message, error) {
 	if err != nil {
 		return nil, err
 	}
-	klog.V(6).Infof("Receive Tunnel message connectID %d messageType %s data:%v string:[%v]",
-		connectID, MessageType(messageType), data, string(data))
-	return &Message{
-		ConnectID:   connectID,
-		MessageType: MessageType(messageType),
-		Data:        data,
-	}, nil
+	msg := NewMessage(connectID, MessageType(messageType), data)
+	klog.V(6).Infof("Receive Tunnel %s, data length %d", msg, len(data))
+	return msg, nil
 }

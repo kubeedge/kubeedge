@@ -80,7 +80,7 @@ func (ah *EdgedAttachConnection) receiveFromCloudStream(con net.Conn, stop chan 
 			stop <- struct{}{}
 		case MessageTypeData:
 			_, err := con.Write(message.Data)
-			klog.V(6).Infof("%s receive attach %v data ", ah.String(), message.Data)
+			klog.V(6).Infof("%s receive attach data, length %d", ah.String(), len(message.Data))
 			if err != nil {
 				klog.Errorf("failed to write, err: %v", err)
 			}
@@ -108,7 +108,7 @@ func (ah *EdgedAttachConnection) write2CloudStream(tunnel SafeWriteTunneler, con
 			klog.Errorf("%v failed to write to tunnel, msg: %+v, err: %v", ah.String(), msg, err)
 			return
 		}
-		klog.V(6).Infof("%v write attach data %v", ah.String(), data[:n])
+		klog.V(6).Infof("%v write attach data, length %d", ah.String(), n)
 	}
 }
 
