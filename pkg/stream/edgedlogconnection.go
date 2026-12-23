@@ -101,7 +101,7 @@ func (l *EdgedLogsConnection) write2CloudStream(tunnel SafeWriteTunneler, reader
 			klog.Errorf("write tunnel message %v error", msg)
 			return
 		}
-		klog.V(4).Infof("%v write logs %v", l.String(), string(data[:n]))
+		klog.V(4).Infof("%v write logs, length %d", l.String(), n)
 	}
 }
 

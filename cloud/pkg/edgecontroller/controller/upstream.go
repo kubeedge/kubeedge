@@ -217,16 +217,13 @@ func (uc *UpstreamController) dispatchMessage() {
 			continue
 		}
 
-		klog.V(5).Infof("dispatch message ID: %s", msg.GetID())
-		klog.V(5).Infof("dispatch message content: %+v", msg)
+		klog.V(5).Infof("dispatch message: %s", msg)
 
 		resourceType, err := messagelayer.GetResourceType(msg)
 		if err != nil {
 			klog.Warningf("parse message: %s resource type with error, message resource: %s, err: %v", msg.GetID(), msg.GetResource(), err)
 			continue
 		}
-
-		klog.V(5).Infof("message: %s, operation type is: %s", msg.GetID(), msg.GetOperation())
 
 		switch resourceType {
 		case model.ResourceTypeNodeStatus:

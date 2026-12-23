@@ -57,8 +57,9 @@ func (r *RawReader) ReadJSON(obj interface{}) error {
 	}
 	err = json.Unmarshal(buf, obj)
 	if err != nil {
-		klog.Errorf("failed to unmarshal message, context: %s, error: %+v", string(buf), err)
-		return fmt.Errorf("failed to unmarshal message, error:%+v, context: %+v", err, string(buf))
+		err = fmt.Errorf("failed to unmarshal message, length: %d, error: %+v", len(buf), err)
+		klog.Error(err)
+		return err
 	}
 	return nil
 }

@@ -18,12 +18,12 @@ func StartServer(address string) {
 	uds := NewUnixDomainSocket(address)
 	uds.SetContextHandler(func(context string) string {
 		// receive message from client
-		klog.Infof("uds server receives context: %s", context)
 		msg, err := ExtractMessage(context)
 		if err != nil {
 			klog.Errorf("Failed to extract message: %v", err)
 			return feedbackError(err, msg)
 		}
+		klog.Infof("uds server receives message: %s", msg)
 
 		// Send message to edge
 		resp, err := beehiveContext.SendSync(modules.CloudHubModuleName, *msg,
@@ -38,7 +38,7 @@ func StartServer(address string) {
 			klog.Errorf("marshal response failed with error: %v", err)
 			return feedbackError(err, msg)
 		}
-		klog.Infof("uds server send back data: %s resp: %v", string(data), resp)
+		klog.Infof("uds server send back resp: %s", resp)
 		return string(data)
 	})
 

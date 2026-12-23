@@ -110,7 +110,9 @@ func (a *Application) Identifier() string {
 	return a.ID
 }
 
-func (a *Application) String() string {
+// String describes the application without its option and bodies.
+// The value receiver makes %v and %+v use it for both Application and *Application.
+func (a Application) String() string {
 	return fmt.Sprintf("(NodeName=%v;Key=%v;Verb=%v;Status=%v;Reason=%v)", a.Nodename, a.Key, a.Verb, a.Status, a.Reason)
 }
 

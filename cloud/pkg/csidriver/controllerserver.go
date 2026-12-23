@@ -82,10 +82,10 @@ func (cs *controllerServer) CreateVolume(_ context.Context, req *csi.CreateVolum
 		klog.Errorf("failed to marshal to string with error: %s", err)
 		return nil, err
 	}
-	klog.V(4).Infof("create volume marshal to string: %s", js)
 	msg := model.NewMessage("").
 		BuildRouter(DefaultReceiveModuleName, GroupResource, resource, constants.CSIOperationTypeCreateVolume).
 		FillBody(js)
+	klog.V(4).Infof("create volume message: %s", msg)
 
 	// Marshal message
 	reqData, err := json.Marshal(msg)
@@ -111,7 +111,7 @@ func (cs *controllerServer) CreateVolume(_ context.Context, req *csi.CreateVolum
 	klog.V(4).Infof("create volume result: %v", result)
 	data, ok := result.GetContent().(string)
 	if !ok {
-		klog.Errorf("content is not string type: %v", result.GetContent())
+		klog.Errorf("content is not string type: %T", result.GetContent())
 		return nil, fmt.Errorf("content type %T is not string", result.GetContent())
 	}
 
@@ -170,10 +170,10 @@ func (cs *controllerServer) DeleteVolume(_ context.Context, req *csi.DeleteVolum
 		klog.Errorf("failed to marshal to string with error: %s", err)
 		return nil, err
 	}
-	klog.V(4).Infof("delete volume marshal to string: %s", js)
 	msg := model.NewMessage("").
 		BuildRouter(DefaultReceiveModuleName, GroupResource, resource, constants.CSIOperationTypeDeleteVolume).
 		FillBody(js)
+	klog.V(4).Infof("delete volume message: %s", msg)
 
 	// Marshal message
 	reqData, err := json.Marshal(msg)
@@ -199,7 +199,7 @@ func (cs *controllerServer) DeleteVolume(_ context.Context, req *csi.DeleteVolum
 	klog.V(4).Infof("delete volume result: %v", result)
 	data, ok := result.GetContent().(string)
 	if !ok {
-		klog.Errorf("content is not string type: %v", result.GetContent())
+		klog.Errorf("content is not string type: %T", result.GetContent())
 		return nil, fmt.Errorf("content type %T is not string", result.GetContent())
 	}
 
@@ -253,10 +253,10 @@ func (cs *controllerServer) ControllerPublishVolume(_ context.Context, req *csi.
 		klog.Errorf("failed to marshal to string with error: %s", err)
 		return nil, err
 	}
-	klog.V(4).Infof("controller publish volume marshal to string: %s", js)
 	msg := model.NewMessage("").
 		BuildRouter(DefaultReceiveModuleName, GroupResource, resource, constants.CSIOperationTypeControllerPublishVolume).
 		FillBody(js)
+	klog.V(4).Infof("controller publish volume message: %s", msg)
 
 	// Marshal message
 	reqData, err := json.Marshal(msg)
@@ -282,7 +282,7 @@ func (cs *controllerServer) ControllerPublishVolume(_ context.Context, req *csi.
 	klog.V(4).Infof("controller publish volume result: %v", result)
 	data, ok := result.GetContent().(string)
 	if !ok {
-		klog.Errorf("content is not string type: %v", result.GetContent())
+		klog.Errorf("content is not string type: %T", result.GetContent())
 		return nil, fmt.Errorf("content type %T is not string", result.GetContent())
 	}
 
@@ -336,10 +336,10 @@ func (cs *controllerServer) ControllerUnpublishVolume(_ context.Context, req *cs
 		klog.Errorf("failed to marshal to string with error: %s", err)
 		return nil, err
 	}
-	klog.V(4).Infof("controller Unpublish Volume marshal to string: %s", js)
 	msg := model.NewMessage("").
 		BuildRouter(DefaultReceiveModuleName, GroupResource, resource, constants.CSIOperationTypeControllerUnpublishVolume).
 		FillBody(js)
+	klog.V(4).Infof("controller Unpublish Volume message: %s", msg)
 
 	// Marshal message
 	reqData, err := json.Marshal(msg)
@@ -365,7 +365,7 @@ func (cs *controllerServer) ControllerUnpublishVolume(_ context.Context, req *cs
 	klog.V(4).Infof("controller Unpublish Volume result: %v", result)
 	data, ok := result.GetContent().(string)
 	if !ok {
-		klog.Errorf("content is not string type: %v", result.GetContent())
+		klog.Errorf("content is not string type: %T", result.GetContent())
 		return nil, fmt.Errorf("content type %T is not string", result.GetContent())
 	}
 
