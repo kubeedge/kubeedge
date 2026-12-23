@@ -70,30 +70,22 @@ func (d *DataBaseConfig) AddData(data *common.DataModel) error {
 	insertSQL := fmt.Sprintf("INSERT INTO %s USING %s TAGS ('%s') VALUES('%v','%s', '%s', '%s', '%s');",
 		legalTag, legalTable, legalTag, datatime, tableName, data.PropertyName, data.Value, data.Type)
 
-	rows, _ := DB.Query(stableName)
+	rows, err := DB.Query(stableName)
+	if err != nil {
+		return fmt.Errorf("query stable failed: %w", err)
+	}
 	defer rows.Close()
 
-	if err := rows.Err(); err != nil {
-		klog.Errorf("query stable failed：%v", err)
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("query stable failed: %w", err)
+		}
+		if _, err := DB.Exec(stable); err != nil {
+			return fmt.Errorf("create stable failed: %w", err)
+		}
 	}
-
-	switch rows.Next() {
-	case false:
-		_, err := DB.Exec(stable)
-		if err != nil {
-			klog.Errorf("create stable failed %v\n", err)
-		}
-		_, err = DB.Exec(insertSQL)
-		if err != nil {
-			klog.Errorf("failed add data to TdEngine:%v", err)
-		}
-	case true:
-		_, err := DB.Exec(insertSQL)
-		if err != nil {
-			klog.Errorf("failed add data to TdEngine:%v", err)
-		}
-	default:
-		klog.Infoln("failed add data to TdEngine")
+	if _, err := DB.Exec(insertSQL); err != nil {
+		return fmt.Errorf("failed to add data to TDengine: %w", err)
 	}
 
 	return nil
