@@ -187,15 +187,17 @@ func buildPropertiesFromGrpc(device *dmiapi.Device) []common.DeviceProperty {
 					klog.Errorf("err: %+v", err)
 					return nil
 				}
-			case pptv.PushMethod.AnomalyDetection != nil && pptv.PushMethod.AnomalyDetection.Data != nil:
+			case pptv.PushMethod.AnomalyDetection == nil || pptv.PushMethod.AnomalyDetection.Data == nil:
+				klog.Errorf("get PushMethod err: Unsupported pushmethod type")
+			}
+			// anomaly detection can be set together with any push method
+			if pptv.PushMethod.AnomalyDetection != nil && pptv.PushMethod.AnomalyDetection.Data != nil {
 				adMethod, err = marshalAnyMap(pptv.PushMethod.AnomalyDetection.Data)
 				if err != nil {
 					klog.Errorf("err: %+v", err)
 					return nil
 				}
 				adEnabled = true
-			default:
-				klog.Errorf("get PushMethod err: Unsupported pushmethod type")
 			}
 		}
 
