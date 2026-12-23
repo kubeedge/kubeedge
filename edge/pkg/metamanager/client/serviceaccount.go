@@ -3,11 +3,15 @@ package client
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
+	"gopkg.in/square/go-jose.v2/jwt"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/klog/v2"
 
 	policyv1alpha1 "github.com/kubeedge/api/apis/policy/v1alpha1"
@@ -33,6 +37,9 @@ type serviceAccountToken struct {
 }
 
 const maxTTL = 24 * time.Hour
+
+// time.Now stubbed out to allow testing
+var now = time.Now
 
 func newServiceAccountToken(s SendInterface) *serviceAccountToken {
 	return &serviceAccountToken{
@@ -73,7 +80,7 @@ func requiresRefresh(tr *authenticationv1.TokenRequest) bool {
 		klog.Errorf("expiration seconds was nil for tr: %#v", cpy)
 		return false
 	}
-	now := time.Now()
+	now := now()
 	exp := tr.Status.ExpirationTimestamp.Time
 	iat := exp.Add(-1 * time.Duration(*tr.Spec.ExpirationSeconds) * time.Second)
 
@@ -130,9 +137,21 @@ func KeyFunc(name, namespace string, tr *authenticationv1.TokenRequest) string {
 	return fmt.Sprintf("%s/%d", base, tr.Status.ExpirationTimestamp.UnixNano())
 }
 
+// usableUntil returns the token's own exp, or the reported expiry if it has none.
+// The API server reports an hour for a default token but signs it for a year
+// (--service-account-extend-token-expiration).
+func usableUntil(tr *authenticationv1.TokenRequest) time.Time {
+	var claims jwt.Claims
+	tok, err := jwt.ParseSigned(tr.Status.Token)
+	if err != nil || tok.UnsafeClaimsWithoutVerification(&claims) != nil || claims.Expiry == nil {
+		return tr.Status.ExpirationTimestamp.Time
+	}
+	return claims.Expiry.Time()
+}
+
 // expired reports whether a token can no longer be used, as distinct from
 // being due for a refresh. requiresRefresh turns true at 80% of the token's
-// lifetime while the token stays usable until its ExpirationTimestamp. A token
+// lifetime while the token stays usable until its own exp. A token
 // carrying no expiration timestamp is treated as usable, matching
 // requiresRefresh, which declines to refresh a token whose ExpirationSeconds
 // is nil.
@@ -140,11 +159,11 @@ func expired(tr *authenticationv1.TokenRequest) bool {
 	if tr.Status.ExpirationTimestamp.IsZero() {
 		return false
 	}
-	return time.Now().After(tr.Status.ExpirationTimestamp.Time)
+	return now().After(usableUntil(tr))
 }
 
-// newestCachedGeneration returns the newest cached generation that has not yet
-// expired. It does not judge whether that generation is due for a refresh,
+// newestCachedGeneration returns the newest cached generation that is still
+// usable. It does not judge whether that generation is due for a refresh,
 // because only the caller knows whether a refresh can succeed.
 func newestCachedGeneration(name, namespace string, tr *authenticationv1.TokenRequest) (*authenticationv1.TokenRequest, error) {
 	prefix := baseKey(name, namespace, tr)
@@ -158,11 +177,11 @@ func newestCachedGeneration(name, namespace string, tr *authenticationv1.TokenRe
 		return nil, fmt.Errorf("no cached token for %s", prefix)
 	}
 
-	// Pick the newest un-expired generation. Older generations may still be
+	// Pick the newest usable generation. Older generations may still be
 	// present (kept intentionally to bridge the refresh-propagation window;
-	// the GC sweep removes them after their exp passes), but the freshest
+	// the GC sweep removes them after their reported expiry), but the freshest
 	// one is what we want to return to the caller.
-	now := time.Now()
+	now := now()
 	var newest *authenticationv1.TokenRequest
 	for _, v := range metas {
 		var cur authenticationv1.TokenRequest
@@ -170,7 +189,7 @@ func newestCachedGeneration(name, namespace string, tr *authenticationv1.TokenRe
 			klog.Errorf("unmarshal cached token under prefix %s failed: %v", prefix, err)
 			continue
 		}
-		if cur.Status.ExpirationTimestamp.IsZero() || !cur.Status.ExpirationTimestamp.Time.After(now) {
+		if cur.Status.ExpirationTimestamp.IsZero() || !usableUntil(&cur).After(now) {
 			continue
 		}
 		if newest == nil || cur.Status.ExpirationTimestamp.Time.After(newest.Status.ExpirationTimestamp.Time) {
@@ -343,7 +362,7 @@ func CheckTokenExist(token string) bool {
 			// for signature verification, which is the offline case.
 			if expired(&tokenRequest) {
 				klog.Warningf("service account token matched a cached row but expired at %v",
-					tokenRequest.Status.ExpirationTimestamp)
+					usableUntil(&tokenRequest))
 				return false
 			}
 			return true
@@ -353,7 +372,11 @@ func CheckTokenExist(token string) bool {
 }
 
 // RunExpiredTokenGC periodically scans all service-account token rows in
-// metaDB and deletes any whose Status.ExpirationTimestamp has passed.
+// metaDB and deletes any whose Status.ExpirationTimestamp has passed, except
+// the newest usable generation of each logical token: offline, MetaServer and
+// restarting pods depend on it until the token's own exp, or until the pod is
+// gone from metaDB. After an outage, the generation it replaces stays while
+// pods pick up the new one.
 //
 // Because refreshed tokens are stored under per-generation keys (see KeyFunc)
 // rather than overwriting the previous generation, expired generations
@@ -378,6 +401,28 @@ func RunExpiredTokenGC(stopCh <-chan struct{}, interval time.Duration) {
 	}
 }
 
+// localPodUIDs returns the UIDs of the pods in metaDB. MetaServer refuses the
+// token of any other pod.
+func localPodUIDs(ms *dbclient.MetaService) (sets.Set[types.UID], error) {
+	rows, err := ms.QueryAllMeta("type", model.ResourceTypePod)
+	if err != nil {
+		return nil, err
+	}
+	uids := sets.New[types.UID]()
+	if rows == nil {
+		return uids, nil
+	}
+	for _, row := range *rows {
+		var pod metav1.PartialObjectMetadata
+		if err := json.Unmarshal([]byte(row.Value), &pod); err != nil {
+			klog.Errorf("GC: unmarshal pod row %s failed: %v", row.Key, err)
+			continue
+		}
+		uids.Insert(pod.UID)
+	}
+	return uids, nil
+}
+
 func gcExpiredTokensOnce() {
 	ms := dbclient.NewMetaService()
 	rows, err := ms.QueryAllMeta("type", model.ResourceTypeServiceAccountToken)
@@ -388,7 +433,21 @@ func gcExpiredTokensOnce() {
 	if rows == nil {
 		return
 	}
-	now := time.Now()
+	// Queried after the tokens: a pod's row is stored before its first token.
+	pods, err := localPodUIDs(ms)
+	if err != nil {
+		klog.Errorf("GC: query pods failed: %v", err)
+		return
+	}
+	now := now()
+	type generation struct {
+		key, base string
+		reported  time.Time
+		usable    bool
+		pickedUp  time.Time // when pods have reread the token from their volume
+	}
+	newest := make(map[string]generation)
+	var expired []generation
 	for _, row := range *rows {
 		var tr authenticationv1.TokenRequest
 		if err := json.Unmarshal([]byte(row.Value), &tr); err != nil {
@@ -400,11 +459,30 @@ func gcExpiredTokensOnce() {
 		if tr.Status.ExpirationTimestamp.IsZero() {
 			continue
 		}
-		if tr.Status.ExpirationTimestamp.Time.After(now) {
+		reported := tr.Status.ExpirationTimestamp.Time
+		// Undo KeyFunc. Rows of older builds may have no generation in their key.
+		base := strings.TrimSuffix(row.Key, fmt.Sprintf("/%d", reported.UnixNano()))
+		pod := tr.Spec.BoundObjectRef
+		cur := generation{key: row.Key, base: base, reported: reported,
+			usable: pod != nil && pods.Has(pod.UID) && usableUntil(&tr).After(now)}
+		if ttl := tr.Spec.ExpirationSeconds; ttl != nil {
+			// 20% of the TTL after issue, the overlap that requiresRefresh gives online.
+			cur.pickedUp = reported.Add(-time.Duration(*ttl*80/100) * time.Second)
+		}
+		if !reported.After(now) {
+			expired = append(expired, cur)
+		}
+		if cur.usable && reported.After(newest[base].reported) {
+			newest[base] = cur
+		}
+	}
+	for _, g := range expired {
+		latest := newest[g.base]
+		if latest.key == g.key || (g.usable && now.Before(latest.pickedUp)) {
 			continue
 		}
-		if err := ms.DeleteMetaByKey(row.Key); err != nil {
-			klog.Errorf("GC: delete expired SA token row %s failed: %v", row.Key, err)
+		if err := ms.DeleteMetaByKey(g.key); err != nil {
+			klog.Errorf("GC: delete expired SA token row %s failed: %v", g.key, err)
 		}
 	}
 }
