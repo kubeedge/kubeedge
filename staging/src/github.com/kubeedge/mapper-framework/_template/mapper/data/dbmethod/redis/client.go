@@ -65,7 +65,7 @@ func (d *DataBaseConfig) CloseSession() {
 func (d *DataBaseConfig) AddData(data *common.DataModel) error {
 	ctx := context.Background()
 	tableName := data.Namespace + "/" + data.DeviceName
-	// The key to construct the ordered set, here DeviceID is used as the key
+	// The key to construct the ordered set, here namespace/name of the device is used as the key
 	klog.V(4).Infof("tableName:%s", tableName)
 	// Check if the current ordered set exists
 	deviceData, err := json.Marshal(data)
@@ -74,7 +74,7 @@ func (d *DataBaseConfig) AddData(data *common.DataModel) error {
 		return err
 	}
 	// Add data to ordered set. If the ordered set does not exist, it will be created.
-	_, err = RedisCli.ZAdd(ctx, data.DeviceName, &redis.Z{
+	_, err = RedisCli.ZAdd(ctx, tableName, &redis.Z{
 		Score:  float64(data.TimeStamp),
 		Member: deviceData,
 	}).Result()
