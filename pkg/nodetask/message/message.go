@@ -94,7 +94,7 @@ func IsNodeJobResource(r string) bool {
 //	}
 func ParseResource(resource string) Resource {
 	parts := strings.Split(resource, constants.ResourceSep)
-	if len(parts) != 6 {
+	if len(parts) != 6 || parts[4] != "node" {
 		klog.Warningf("invalid nodetask resource format: %s", resource)
 		return Resource{}
 	}

@@ -60,3 +60,12 @@ func TestResource(t *testing.T) {
 	require.Equal(t, res.JobName, parsed.JobName)
 	require.Equal(t, res.NodeName, parsed.NodeName)
 }
+
+func TestParseResourceRequiresNodeSegment(t *testing.T) {
+	prefix := operationsv1alpha2.SchemeGroupVersion.String() + "/" + operationsv1alpha2.ResourceNodeUpgradeJob + "/upgrade/"
+	for _, segment := range []string{"pod", ""} {
+		resource := ParseResource(prefix + segment + "/edge-1")
+		require.Empty(t, resource)
+		require.Error(t, resource.Check())
+	}
+}
