@@ -303,15 +303,39 @@ func DecompressTarGz(gzFilePath, dest string) error {
 	}
 }
 
-func Compress(tarName string, paths []string) error {
+func Compress(tarName string, paths []string) (err error) {
 	tarFile, err := os.Create(tarName)
 	if err != nil {
 		return err
 	}
+
+	// enable compression if file ends in .gz
+	var gz *gzip.Writer
+	tw := tar.NewWriter(tarFile)
+	if strings.HasSuffix(tarName, ".gz") || strings.HasSuffix(tarName, ".gzip") {
+		gz = gzip.NewWriter(tarFile)
+		tw = tar.NewWriter(gz)
+	}
+
+	// Close the writers in order and report the first error, so that an
+	// incomplete archive is not reported as success. Remove the archive
+	// if anything failed.
 	defer func() {
-		err := tarFile.Close()
+		if closeErr := tw.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("failed to close tar writer: %w", closeErr)
+		}
+		if gz != nil {
+			if closeErr := gz.Close(); closeErr != nil && err == nil {
+				err = fmt.Errorf("failed to close gzip writer: %w", closeErr)
+			}
+		}
+		if closeErr := tarFile.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("failed to close tar file %s: %w", tarName, closeErr)
+		}
 		if err != nil {
-			fmt.Printf("failed to close tar file, path: %v, error: %v \n", tarName, err)
+			if removeErr := os.Remove(tarName); removeErr != nil && !os.IsNotExist(removeErr) {
+				fmt.Printf("failed to remove incomplete tar file %s: %v\n", tarName, removeErr)
+			}
 		}
 	}()
 
@@ -319,15 +343,6 @@ func Compress(tarName string, paths []string) error {
 	if err != nil {
 		return err
 	}
-
-	// enable compression if file ends in .gz
-	tw := tar.NewWriter(tarFile)
-	if strings.HasSuffix(tarName, ".gz") || strings.HasSuffix(tarName, ".gzip") {
-		gz := gzip.NewWriter(tarFile)
-		defer gz.Close()
-		tw = tar.NewWriter(gz)
-	}
-	defer tw.Close()
 
 	// walk each specified path and add encountered file to tar
 	for _, path := range paths {
@@ -398,7 +413,7 @@ func Compress(tarName string, paths []string) error {
 
 		// build tar
 		if err := filepath.Walk(path, walker); err != nil {
-			fmt.Printf("failed to add %s to tar: %s\n", path, err)
+			return fmt.Errorf("failed to add %s to tar: %w", path, err)
 		}
 	}
 	return nil

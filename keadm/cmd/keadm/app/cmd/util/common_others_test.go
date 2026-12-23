@@ -21,6 +21,7 @@ package util
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -1335,6 +1336,28 @@ func TestCommandOthers(t *testing.T) {
 			assert.Equal(t, string(tt.stdout), cmd.GetStdOut())
 
 			assert.Equal(t, string(tt.stderr), cmd.GetStdErr())
+		})
+	}
+}
+
+func TestCompressReturnsWriteError(t *testing.T) {
+	if _, err := os.Stat("/dev/full"); err != nil {
+		t.Skip("/dev/full is not available")
+	}
+
+	testFile := filepath.Join(t.TempDir(), "testfile.txt")
+	err := os.WriteFile(testFile, []byte("test content"), 0644)
+	assert.NoError(t, err)
+
+	for _, name := range []string{"archive.tar", "archive.tar.gz"} {
+		t.Run(name, func(t *testing.T) {
+			tarPath := filepath.Join(t.TempDir(), name)
+			assert.NoError(t, os.Symlink("/dev/full", tarPath))
+
+			err := Compress(tarPath, []string{testFile})
+			assert.Error(t, err)
+			_, statErr := os.Lstat(tarPath)
+			assert.True(t, os.IsNotExist(statErr), "incomplete archive should be removed")
 		})
 	}
 }
