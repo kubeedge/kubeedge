@@ -62,7 +62,7 @@ func DataHandler(ctx context.Context, twin *common.Twin, client *driver.Customiz
 				err = dbConfig.AddData(dataModel)
 				if err != nil {
 					klog.Errorf("redis database add data error: %v", err)
-					return
+					continue
 				}
 			case <-ctx.Done():
 				dbConfig.CloseSession()
