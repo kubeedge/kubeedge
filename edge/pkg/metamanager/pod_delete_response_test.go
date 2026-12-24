@@ -27,9 +27,11 @@ import (
 	beehiveContext "github.com/kubeedge/beehive/pkg/core/context"
 	"github.com/kubeedge/beehive/pkg/core/model"
 
+	connect "github.com/kubeedge/kubeedge/edge/pkg/common/cloudconnection"
 	"github.com/kubeedge/kubeedge/edge/pkg/common/modules"
 	metaManagerConfig "github.com/kubeedge/kubeedge/edge/pkg/metamanager/config"
 	"github.com/kubeedge/kubeedge/edge/pkg/metamanager/dao"
+	"github.com/kubeedge/kubeedge/edge/pkg/metamanager/dao/models"
 )
 
 const cloudGroupModule = "podDeleteTestCloud"
@@ -55,6 +57,13 @@ func setupPodDeleteTest(t *testing.T) {
 		})
 	}
 	beehiveContext.AddModuleGroup(cloudGroupModule, string(metaManagerConfig.Config.ContextSendGroup))
+
+	// Pod deletes from edged are only forwarded to the cloud while connected.
+	wasConnected := connect.IsConnected()
+	connect.SetConnected(true)
+	t.Cleanup(func() {
+		connect.SetConnected(wasConnected)
+	})
 }
 
 func receiveWithin(t *testing.T, module string, timeout time.Duration) (model.Message, bool) {
@@ -147,5 +156,138 @@ func TestPodDeleteResponseWithoutPendingSyncGoesToEdged(t *testing.T) {
 	}
 	if got.GetID() != cloudResp.GetID() {
 		t.Fatalf("edged got message %s, want %s", got.GetID(), cloudResp.GetID())
+	}
+}
+
+type syncDeleteResult struct {
+	resp model.Message
+	err  error
+}
+
+// sendPodDeleteFromEdged sends a sync pod delete from edged and lets
+// metamanager process it. It returns the request ID and a channel that
+// receives the sync result.
+func sendPodDeleteFromEdged(t *testing.T, mm *metaManager, pod string) (string, <-chan syncDeleteResult) {
+	t.Helper()
+	resource := "default/" + model.ResourceTypePod + "/" + pod
+	req := model.NewMessage("").BuildRouter(modules.EdgedModuleName, modules.MetaGroup, resource, model.DeleteOperation)
+	done := make(chan syncDeleteResult, 1)
+	go func() {
+		resp, err := beehiveContext.SendSync(modules.MetaManagerModuleName, *req, 5*time.Second)
+		done <- syncDeleteResult{resp, err}
+	}()
+
+	msg, ok := receiveWithin(t, modules.MetaManagerModuleName, 3*time.Second)
+	if !ok {
+		t.Fatal("metamanager did not receive the pod delete")
+	}
+	mm.process(msg)
+	return req.GetID(), done
+}
+
+// A sync pod delete from edged is rejected right away when the edge is
+// offline, and it is not remembered as pending.
+func TestPodDeleteFromEdgedOfflineReturnsConnectionLost(t *testing.T) {
+	setupPodDeleteTest(t)
+	connect.SetConnected(false)
+	mm := newMetaManager(true)
+
+	reqID, done := sendPodDeleteFromEdged(t, mm, "pod-delete-offline")
+
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("edged did not get a response to the offline pod delete: %v", r.err)
+		}
+		if got, ok := r.resp.GetContent().(string); !ok || got != connect.ErrConnectionLost.Error() {
+			t.Fatalf("response content = %v, want %q", r.resp.GetContent(), connect.ErrConnectionLost.Error())
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("edged is still waiting for the offline pod delete response")
+	}
+	if _, ok := pendingEdgedPodDeletes.Load(reqID); ok {
+		t.Fatal("offline pod delete was left in pendingEdgedPodDeletes")
+	}
+	if _, ok := receiveWithin(t, cloudGroupModule, 200*time.Millisecond); ok {
+		t.Fatal("offline pod delete was forwarded to the cloud")
+	}
+}
+
+// If the cloud's response cannot be handled, the pending entry is removed.
+func TestPodDeleteResponseHandleMessageErrorClearsPending(t *testing.T) {
+	setupPodDeleteTest(t)
+	mm := newMetaManager(true)
+
+	reqID, done := sendPodDeleteFromEdged(t, mm, "pod-delete-handle-error")
+	if _, ok := receiveWithin(t, cloudGroupModule, 3*time.Second); !ok {
+		t.Fatal("pod delete was not forwarded to the cloud")
+	}
+	if _, ok := pendingEdgedPodDeletes.Load(reqID); !ok {
+		t.Fatal("pod delete was not recorded in pendingEdgedPodDeletes")
+	}
+
+	// Make saving the response fail.
+	db := dao.GetDB()
+	if err := db.Migrator().DropTable(&models.Meta{}); err != nil {
+		t.Fatalf("drop meta table: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := db.AutoMigrate(&models.Meta{}); err != nil {
+			t.Errorf("restore meta table: %v", err)
+		}
+	})
+
+	resource := "default/" + model.ResourceTypePod + "/pod-delete-handle-error"
+	cloudResp := model.NewMessage(reqID).
+		BuildRouter(CloudControllerModel, modules.MetaGroup, resource, model.ResponseOperation).
+		FillBody("OK")
+	mm.process(*cloudResp)
+
+	if _, ok := pendingEdgedPodDeletes.Load(reqID); ok {
+		t.Fatal("pending entry was not removed after handleMessage failed")
+	}
+
+	// The caller is not answered, so let its SendSync finish before the next test.
+	select {
+	case <-done:
+	case <-time.After(6 * time.Second):
+		t.Fatal("edged sync call did not finish")
+	}
+}
+
+// A pending entry is removed when the cloud does not reply before the timeout.
+func TestPendingPodDeleteExpiresWithoutCloudResponse(t *testing.T) {
+	setupPodDeleteTest(t)
+	mm := newMetaManager(true)
+
+	oldTimeout := pendingEdgedPodDeleteTimeout
+	pendingEdgedPodDeleteTimeout = 50 * time.Millisecond
+	t.Cleanup(func() {
+		pendingEdgedPodDeleteTimeout = oldTimeout
+	})
+
+	reqID, done := sendPodDeleteFromEdged(t, mm, "pod-delete-timeout")
+	if _, ok := receiveWithin(t, cloudGroupModule, 3*time.Second); !ok {
+		t.Fatal("pod delete was not forwarded to the cloud")
+	}
+	if _, ok := pendingEdgedPodDeletes.Load(reqID); !ok {
+		t.Fatal("pod delete was not recorded in pendingEdgedPodDeletes")
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, ok := pendingEdgedPodDeletes.Load(reqID); !ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("pending entry was not removed after the timeout")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	select {
+	case <-done:
+	case <-time.After(6 * time.Second):
+		t.Fatal("edged sync call did not finish")
 	}
 }

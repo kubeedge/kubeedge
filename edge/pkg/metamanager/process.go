@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -32,9 +33,45 @@ const (
 	errNotConnected      = "not connected"
 )
 
-// pendingEdgedPodDeletes holds the IDs of pod deletes that edged sent to
-// metamanager in sync mode and that are waiting for the cloud's response.
+// pendingEdgedPodDeletes holds the sync pod deletes from edged that are
+// waiting for the cloud's response, keyed by request ID. Each value is a
+// *pendingEdgedPodDelete.
 var pendingEdgedPodDeletes sync.Map
+
+// pendingEdgedPodDeleteTimeout is how long a pending entry is kept when the
+// cloud never answers. It matches the metaclient sync timeout.
+var pendingEdgedPodDeleteTimeout = time.Minute
+
+type pendingEdgedPodDelete struct {
+	timer atomic.Pointer[time.Timer]
+}
+
+// trackPendingEdgedPodDelete records a sync pod delete from edged and starts
+// a timer that drops the entry if the cloud does not answer in time.
+func trackPendingEdgedPodDelete(id string) {
+	entry := &pendingEdgedPodDelete{}
+	pendingEdgedPodDeletes.Store(id, entry)
+	timer := time.AfterFunc(pendingEdgedPodDeleteTimeout, func() {
+		// CompareAndDelete leaves a newer entry with the same ID alone.
+		pendingEdgedPodDeletes.CompareAndDelete(id, entry)
+	})
+	entry.timer.Store(timer)
+}
+
+// forgetPendingEdgedPodDelete removes id and stops its timer. It reports
+// whether the entry was still pending.
+func forgetPendingEdgedPodDelete(id string) bool {
+	v, ok := pendingEdgedPodDeletes.LoadAndDelete(id)
+	if !ok {
+		return false
+	}
+	if entry, ok := v.(*pendingEdgedPodDelete); ok {
+		if timer := entry.timer.Load(); timer != nil {
+			timer.Stop()
+		}
+	}
+	return true
+}
 
 func feedbackError(err error, request model.Message) {
 	errResponse := model.NewErrorMessage(&request, err.Error()).SetRoute(modules.MetaManagerModuleName, request.GetGroup())
@@ -304,12 +341,17 @@ func (m *metaManager) processPatch(message model.Message) {
 
 func (m *metaManager) processResponse(message model.Message) {
 	if err := m.handleMessage(&message); err != nil {
+		if message.GetSource() == CloudControllerModel {
+			// The response cannot be delivered, so drop the pending entry
+			// instead of leaving it until it expires.
+			forgetPendingEdgedPodDelete(message.GetParentID())
+		}
 		feedbackError(err, message)
 		return
 	}
 	// Notify edged if the data is coming from cloud
 	if message.GetSource() == CloudControllerModel {
-		if _, ok := pendingEdgedPodDeletes.LoadAndDelete(message.GetParentID()); ok {
+		if forgetPendingEdgedPodDelete(message.GetParentID()) {
 			// This answers a sync pod delete from edged, so reply to the
 			// waiting caller instead of sending edged a new message.
 			sendToEdged(&message, true)
@@ -327,12 +369,19 @@ func (m *metaManager) processDelete(message model.Message) {
 	_, resType, _ := parseResource(&message)
 	if resType == model.ResourceTypePod && message.GetSource() == modules.EdgedModuleName {
 		// if pod is deleted in K8s, then a new delete message will be sent to edge
-		sendToCloud(&message)
 		if message.IsSync() {
-			// edged is waiting for a response. Remember the request so the
-			// cloud's response can be sent back to it (see processResponse).
-			pendingEdgedPodDeletes.Store(message.GetID(), struct{}{})
+			if !connect.IsConnected() {
+				// The delete cannot reach the cloud, so answer edged now
+				// instead of waiting for a response that will not arrive.
+				feedbackError(connect.ErrConnectionLost, message)
+				return
+			}
+			// Remember the request before forwarding it. sendToCloud is
+			// asynchronous, so the cloud's response can be processed before
+			// this function continues (see processResponse).
+			trackPendingEdgedPodDelete(message.GetID())
 		}
+		sendToCloud(&message)
 		return
 	}
 
