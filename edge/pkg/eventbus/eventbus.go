@@ -3,8 +3,12 @@ package eventbus
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
+	"strings"
+	"unicode"
 
+	mqtttopic "github.com/256dpi/gomqtt/topic"
 	"k8s.io/klog/v2"
 
 	"github.com/kubeedge/api/apis/componentconfig/edgecore/v1alpha2"
@@ -206,6 +210,18 @@ func (eb *eventbus) subscribe(topic string) {
 	}
 
 	if eventconfig.Config.MqttMode >= v1alpha2.MqttModeBoth {
+		if !mqttBus.MQTTHub.SubCli.IsConnected() {
+			// The subscribe below fails. Store the topic first, then onSubConnect
+			// subscribes to it after the reconnect.
+			if !storable(topic) {
+				klog.Errorf("Edge-hub-cli subscribe topic: %q, not connected and the topic cannot be stored", topic)
+				return
+			}
+			if err := eb.ebs.InsertTopics(topic); err != nil {
+				klog.Errorf("Insert topic %s failed, %v", topic, err)
+			}
+		}
+
 		// subscribe topic to external mqtt broker.
 		token := mqttBus.MQTTHub.SubCli.Subscribe(topic, 1, mqttBus.OnSubMessageReceived)
 		if rs, err := util.CheckClientToken(token); !rs {
@@ -220,21 +236,35 @@ func (eb *eventbus) subscribe(topic string) {
 	}
 }
 
+// storable reports whether a topic can be stored before a broker has accepted it.
+// It refuses the topics on which mosquitto (1.6.15 and 2.0.18) closes the
+// connection, and "$share", on which the MQTT client panics: a stored one would
+// do so after every reconnect.
+func storable(topic string) bool {
+	parsed, err := mqtttopic.Parse(topic, true)
+	return err == nil && parsed == topic && !strings.HasPrefix(topic, "$share") &&
+		len(topic) <= math.MaxUint16 && strings.Count(topic, "/") < 200 &&
+		!strings.ContainsFunc(topic, func(r rune) bool {
+			return unicode.IsControl(r) || unicode.Is(unicode.Noncharacter_Code_Point, r)
+		})
+}
+
 func (eb *eventbus) unsubscribe(topic string) {
 	if eventconfig.Config.MqttMode <= v1alpha2.MqttModeBoth {
 		mqttServer.RemoveTopic(topic)
+	}
+
+	// Remove the topic from the store even if the client is not connected,
+	// otherwise onSubConnect subscribes to it again after the reconnect.
+	err := eb.ebs.DeleteTopicsByKey(topic)
+	if err != nil {
+		klog.Errorf("Delete topic %s failed, %v", topic, err)
 	}
 
 	if eventconfig.Config.MqttMode >= v1alpha2.MqttModeBoth {
 		token := mqttBus.MQTTHub.SubCli.Unsubscribe(topic)
 		if rs, err := util.CheckClientToken(token); !rs {
 			klog.Errorf("Edge-hub-cli unsubscribe topic: %s, %v", topic, err)
-			return
 		}
-	}
-
-	err := eb.ebs.DeleteTopicsByKey(topic)
-	if err != nil {
-		klog.Errorf("Delete topic %s failed, %v", topic, err)
 	}
 }
