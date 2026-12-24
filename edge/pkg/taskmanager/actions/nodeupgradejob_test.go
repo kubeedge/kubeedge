@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
@@ -160,6 +161,59 @@ func TestNodeUpgradeJobCheckItems(t *testing.T) {
 		assert.True(t, pullImageCalled)
 		assert.True(t, copyResourcesCalled)
 	})
+
+	t.Run("pulls the default repo or drops the tag in spec.image", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			specImage string
+			want      string
+		}{
+			{
+				name: "empty image uses the default repo",
+				want: "kubeedge/installation-package:v1.21.0",
+			},
+			{
+				name:      "tag is replaced by the version",
+				specImage: "kubeedge/installation-package:v1.20.0",
+				want:      "kubeedge/installation-package:v1.21.0",
+			},
+			{
+				name:      "digest is replaced by the version",
+				specImage: "custom.com/kubeedge/installation-package@sha256:" + strings.Repeat("a", 64),
+				want:      "custom.com/kubeedge/installation-package:v1.21.0",
+			},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				var pulled string
+				patches := gomonkey.NewPatches()
+				defer patches.Reset()
+
+				patches.ApplyFunc(options.GetEdgeCoreConfig, func() *cfgv1alpha2.EdgeCoreConfig {
+					return cfg
+				})
+				patches.ApplyFunc(containers.NewContainerRuntime, func(_endpoint, _cgroupDriver string,
+				) (containers.ContainerRuntime, error) {
+					return &containers.ContainerRuntimeImpl{}, nil
+				})
+				patches.ApplyMethodFunc(reflect.TypeOf(&containers.ContainerRuntimeImpl{}), "PullImage",
+					func(_ctx context.Context, image string, _authConfig *runtimeapi.AuthConfig, _sandboxConfig *runtimeapi.PodSandboxConfig) error {
+						pulled = image
+						return nil
+					})
+				patches.ApplyMethodFunc(reflect.TypeOf(&containers.ContainerRuntimeImpl{}), "CopyResources",
+					func(_ctx context.Context, _edgeImage string, _files map[string]string) error {
+						return nil
+					})
+
+				resp := h.checkItems(ctx, "", "", &cachedSpecSerializer{
+					spec: &operationsv1alpha2.NodeUpgradeJobSpec{Image: c.specImage, Version: "v1.21.0"},
+				})
+				require.NoError(t, resp.Error())
+				assert.Equal(t, c.want, pulled)
+			})
+		}
+	})
 }
 
 func TestNodeUpgradeJobWaitingConfirmation(t *testing.T) {
@@ -277,6 +331,22 @@ func TestNodeUpgradeJobUpgrade(t *testing.T) {
 		spec := &operationsv1alpha2.NodeUpgradeJobSpec{
 			Version: "v1.21.0",
 			Image:   "custom.com/kubeedge/installation-package",
+		}
+
+		args := buildNodeUpgradeJobCommandArgs(spec)
+
+		assert.Equal(t, []string{
+			"upgrade", "edge",
+			"--force",
+			"--toVersion", "v1.21.0",
+			"--image", "custom.com/kubeedge/installation-package",
+		}, args)
+	})
+
+	t.Run("tag in custom image repository is dropped", func(t *testing.T) {
+		spec := &operationsv1alpha2.NodeUpgradeJobSpec{
+			Version: "v1.21.0",
+			Image:   "custom.com/kubeedge/installation-package:v1.20.0",
 		}
 
 		args := buildNodeUpgradeJobCommandArgs(spec)
