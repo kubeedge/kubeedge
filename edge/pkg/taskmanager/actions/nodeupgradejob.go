@@ -26,6 +26,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/distribution/reference"
 	"github.com/go-logr/logr"
 	klog "k8s.io/klog/v2"
 
@@ -151,7 +152,7 @@ func (nodeUpgradeJobActionHandler) checkItems(
 		resp.err = fmt.Errorf("failed to new container runtime, err: %v", err)
 		return resp
 	}
-	image := spec.Image + ":" + spec.Version
+	image := installationPackageRepo(spec.Image) + ":" + spec.Version
 	if err := ctrcli.PullImage(ctx, image, nil, nil); err != nil {
 		resp.err = fmt.Errorf("failed to pull image %s, err: %v", image, err)
 		return resp
@@ -284,9 +285,26 @@ func (h *nodeUpgradeJobActionHandler) upgrade(
 func buildNodeUpgradeJobCommandArgs(spec *operationsv1alpha2.NodeUpgradeJobSpec) []string {
 	args := []string{"upgrade", "edge", "--force", "--toVersion", spec.Version}
 	if spec.Image != "" {
-		args = append(args, "--image", spec.Image)
+		args = append(args, "--image", installationPackageRepo(spec.Image))
 	}
 	return args
+}
+
+// defaultInstallationPackageRepo is used when spec.Image is empty.
+const defaultInstallationPackageRepo = "kubeedge/installation-package"
+
+// installationPackageRepo returns the image repository without a tag or digest.
+// The tag always comes from spec.Version, so a tag or digest in spec.Image is dropped,
+// the same as the v1alpha1 controller does. A value that cannot be parsed is returned as is.
+func installationPackageRepo(image string) string {
+	if image == "" {
+		return defaultInstallationPackageRepo
+	}
+	named, err := reference.ParseNormalizedNamed(image)
+	if err != nil {
+		return image
+	}
+	return reference.FamiliarName(named)
 }
 
 func (h *nodeUpgradeJobActionHandler) rollback(
