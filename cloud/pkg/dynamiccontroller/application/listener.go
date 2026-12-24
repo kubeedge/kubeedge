@@ -33,12 +33,31 @@ func NewSelectorListener(ID, nodeName string, gvr schema.GroupVersionResource, s
 	return &SelectorListener{id: ID, nodeName: nodeName, gvr: gvr, selector: selector}
 }
 
+// sharedEvent is an event that is sent to many listeners. It converts the
+// object to unstructured only once, when the first listener needs it.
+type sharedEvent struct {
+	watch.Event
+	content *unstructured.Unstructured
+}
+
+// copyContent returns a copy of the converted object that the caller can modify.
+func (e *sharedEvent) copyContent() (*unstructured.Unstructured, error) {
+	if e.content == nil {
+		content, err := convertToUnstructured(e.Object)
+		if err != nil {
+			return nil, err
+		}
+		e.content = content
+	}
+	return e.content.DeepCopy(), nil
+}
+
 func (l *SelectorListener) sendAllObjects(rets []runtime.Object, handler *CommonResourceEventHandler) {
 	for _, ret := range rets {
-		event := watch.Event{
+		event := &sharedEvent{Event: watch.Event{
 			Type:   watch.Added,
 			Object: ret,
-		}
+		}}
 		l.sendObj(event, handler.messageLayer)
 	}
 }
@@ -56,7 +75,7 @@ func (l *SelectorListener) groupVersionKind(obj runtime.Object) schema.GroupVers
 	return l.gvr.GroupVersion().WithKind(util.UnsafeResourceToKind(l.gvr.Resource))
 }
 
-func (l *SelectorListener) sendObj(event watch.Event, messageLayer messagelayer.MessageLayer) {
+func (l *SelectorListener) sendObj(event *sharedEvent, messageLayer messagelayer.MessageLayer) {
 	accessor, err := meta.Accessor(event.Object)
 	if err != nil {
 		klog.Error(err)
@@ -67,9 +86,7 @@ func (l *SelectorListener) sendObj(event watch.Event, messageLayer messagelayer.
 	if !l.selector.MatchObj(event.Object) {
 		return
 	}
-	// filter message
-	filterEvent := *(event.DeepCopy())
-	content, err := convertToUnstructured(filterEvent.Object)
+	content, err := event.copyContent()
 	if err != nil {
 		klog.Errorf("convertToUnstructured error %v", err)
 		return
@@ -102,7 +119,7 @@ func (l *SelectorListener) sendObj(event watch.Event, messageLayer messagelayer.
 	}
 
 	var operation string
-	switch filterEvent.Type {
+	switch event.Type {
 	case watch.Added:
 		operation = model.InsertOperation
 	case watch.Modified:
@@ -110,14 +127,14 @@ func (l *SelectorListener) sendObj(event watch.Event, messageLayer messagelayer.
 	case watch.Deleted:
 		operation = model.DeleteOperation
 	default:
-		klog.Warningf("event type: %s unsupported", filterEvent.Type)
+		klog.Warningf("event type: %s unsupported", event.Type)
 		return
 	}
 
 	msg := model.NewMessage("").
 		SetResourceVersion(accessor.GetResourceVersion()).
 		BuildRouter(modules.DynamicControllerModuleName, constants.GroupResource, resource, operation).
-		FillBody(content.DeepCopyObject())
+		FillBody(content)
 
 	if err := messageLayer.Send(*msg); err != nil {
 		klog.Warningf("send message failed with error: %s, operation: %s, resource: %s", err, msg.GetOperation(), msg.GetResource())
