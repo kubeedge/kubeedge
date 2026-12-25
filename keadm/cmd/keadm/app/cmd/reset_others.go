@@ -128,6 +128,11 @@ func NewKubeEdgeReset() *cobra.Command {
 				}
 			}
 
+			// Remove leftover KubeEdge iptables rules after the workloads are stopped.
+			if err := util.CleanIPTables(isEdgeNode); err != nil {
+				fmt.Printf("Failed to clean up iptables: %v\n", err)
+			}
+
 			// 3. Clean stateful directories
 			if err := util.CleanDirectories(isEdgeNode); err != nil {
 				return err
