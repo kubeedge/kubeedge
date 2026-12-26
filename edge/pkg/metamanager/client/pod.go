@@ -164,6 +164,10 @@ func handlePodResp(resource string, content []byte) (*corev1.Pod, error) {
 	}
 
 	if reflect.DeepEqual(podResp.Err, apierrors.StatusError{}) {
+		// An error of the cloud that is no StatusError, such as a timeout, is lost on the way.
+		if podResp.Object == nil || podResp.Object.UID == "" {
+			return nil, fmt.Errorf("no pod in the response for %s", resource)
+		}
 		if err = updatePodDB(resource, podResp.Object); err != nil {
 			return nil, fmt.Errorf("update pod meta failed, err: %v", err)
 		}
