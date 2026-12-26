@@ -265,6 +265,9 @@ func newEdged(enable bool, nodeName, namespace string) (*edged, error) {
 
 	// source of all configuration
 	kubeletDeps.PodConfig = config.NewPodConfig(config.PodConfigNotificationIncremental, kubeletDeps.Recorder, kubeletDeps.PodStartupLatencyTracker)
+	// Before the kubelet starts: until then its static pods would count as all there are,
+	// and it could unmount the volumes of the others.
+	kubeletDeps.PodConfig.Channel(beehiveContext.GetContext(), kubelettypes.ApiserverSource)
 
 	ed = &edged{
 		enable:         true,
