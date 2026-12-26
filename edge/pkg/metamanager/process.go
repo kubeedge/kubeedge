@@ -281,13 +281,17 @@ func (m *metaManager) processUpdate(message model.Message) {
 }
 
 func (m *metaManager) processPatch(message model.Message) {
-	if _, resType, _ := parseResource(&message); resType == model.ResourceTypeEvent {
+	_, resType, _ := parseResource(&message)
+	if resType == model.ResourceTypeEvent {
 		sendToCloud(&message)
 		return
 	}
-	if err := m.handleMessage(&message); err != nil {
-		feedbackError(err, message)
-		return
+	// A pod patch without a status only asks for the pod. Stored, it would replace the last status.
+	if resType != model.ResourceTypePodPatch || hasStatus(&message) {
+		if err := m.handleMessage(&message); err != nil {
+			feedbackError(err, message)
+			return
+		}
 	}
 
 	if connect.IsConnected() {
@@ -295,6 +299,17 @@ func (m *metaManager) processPatch(message model.Message) {
 	} else {
 		feedbackError(connect.ErrConnectionLost, message)
 	}
+}
+
+// hasStatus reports whether the patch has a status, or cannot be read.
+func hasStatus(message *model.Message) bool {
+	var patch map[string]json.RawMessage
+	content, err := message.GetContentData()
+	if err != nil || json.Unmarshal(content, &patch) != nil {
+		return true
+	}
+	_, ok := patch["status"]
+	return ok
 }
 
 func (m *metaManager) processResponse(message model.Message) {

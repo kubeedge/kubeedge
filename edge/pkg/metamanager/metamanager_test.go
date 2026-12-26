@@ -19,10 +19,16 @@ package metamanager
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+
+	"github.com/kubeedge/api/apis/componentconfig/edgecore/v1alpha2"
 	"github.com/kubeedge/beehive/pkg/common"
 	"github.com/kubeedge/beehive/pkg/core"
 	beehiveContext "github.com/kubeedge/beehive/pkg/core/context"
+	"github.com/kubeedge/beehive/pkg/core/model"
+	connect "github.com/kubeedge/kubeedge/edge/pkg/common/cloudconnection"
 	commodule "github.com/kubeedge/kubeedge/edge/pkg/common/modules"
+	metaManagerConfig "github.com/kubeedge/kubeedge/edge/pkg/metamanager/config"
 )
 
 // metaModule is metamanager implementation of Module interface
@@ -59,4 +65,26 @@ func TestNameAndGroup(t *testing.T) {
 			t.Errorf("Group of module is not correct wanted: %v and got: %v", commodule.MetaGroup, metaModule.Group())
 		}
 	})
+}
+
+// TestProcessPatchWithoutStatus: a pod patch without a status goes to the cloud, but not over the
+// stored status patch: without a metaService any use of the database panics.
+func TestProcessPatchWithoutStatus(t *testing.T) {
+	const hub = "websocket"
+	metaManagerConfig.InitConfigure(v1alpha2.NewDefaultEdgeCoreConfig().Modules.MetaManager)
+	beehiveContext.AddModule(&common.ModuleInfo{ModuleName: hub, ModuleType: common.MsgCtxTypeChannel})
+	beehiveContext.AddModuleGroup(hub, commodule.HubGroup)
+	connect.SetConnected(true)
+	defer connect.SetConnected(false)
+
+	msg := model.NewMessage("").BuildRouter(commodule.EdgedModuleName, commodule.MetaGroup, "test/"+model.ResourceTypePodPatch+"/a", model.PatchOperation).
+		FillBody(`{"metadata":{"uid":"uid-a"}}`)
+	(&metaManager{}).processPatch(*msg)
+	got, err := beehiveContext.Receive(hub)
+	assert.NoError(t, err)
+	assert.Equal(t, msg.GetID(), got.GetID())
+
+	for patch, want := range map[string]bool{`{}`: false, `{"metadata":{"uid":"a"}}`: false, `{"status":{}}`: true, `no JSON`: true} {
+		assert.Equal(t, want, hasStatus(msg.FillBody(patch)), patch)
+	}
 }

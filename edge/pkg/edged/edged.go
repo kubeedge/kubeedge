@@ -27,16 +27,24 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/golang/protobuf/jsonpb"
 	v1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/component-base/featuregate"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
@@ -55,6 +63,7 @@ import (
 	beehiveContext "github.com/kubeedge/beehive/pkg/core/context"
 	"github.com/kubeedge/beehive/pkg/core/model"
 	"github.com/kubeedge/kubeedge/common/constants"
+	"github.com/kubeedge/kubeedge/edge/pkg/common/cloudconnection"
 	commonmsg "github.com/kubeedge/kubeedge/edge/pkg/common/message"
 	"github.com/kubeedge/kubeedge/edge/pkg/common/modules"
 	edgedconfig "github.com/kubeedge/kubeedge/edge/pkg/edged/config"
@@ -93,11 +102,33 @@ type edged struct {
 	nodeName       string
 	namespace      string
 	heldPodUpdates map[string][]kubelettypes.PodUpdate
+	// unheldPods has the UIDs of released pods, which a list must not hold again.
+	unheldPods sets.Set[types.UID]
+	podClient  metaclient.PodsGetter
+
+	// podListComplete is set once the kubelet has got a pod list as a SET.
+	podListComplete atomic.Bool
+	// podListChecked is when the pod list was last found incomplete, and podListWaited is how long
+	// it has been so while the cloud was connected.
+	podListChecked time.Time
+	podListWaited  time.Duration
+	// fetchingPods is set while fetchPods runs.
+	fetchingPods atomic.Bool
+	// gonePods has the UIDs of running pods that the cloud does not have any more.
+	gonePods sync.Map
 }
 
 var _ core.Module = (*edged)(nil)
 
 const holdUpgradeLabel = "edge.kubeedge.io/hold-upgrade"
+
+const (
+	// podListTimeout is how long the first pod list may lack pods that run on the node. Only time
+	// with a connection to the cloud counts: offline they cannot be fetched, so they keep running.
+	podListTimeout = 5 * time.Minute
+	// podListRetryInterval is how often the pod list is read until it is complete.
+	podListRetryInterval = 2 * time.Second
+)
 
 // Register register edged
 func Register(e *v1alpha2.Edged) {
@@ -275,16 +306,16 @@ func newEdged(enable bool, nodeName, namespace string) (*edged, error) {
 		nodeName:       nodeName,
 		namespace:      namespace,
 		heldPodUpdates: make(map[string][]kubelettypes.PodUpdate),
+		unheldPods:     sets.New[types.UID](),
+		podClient:      metaclient.New(),
 	}
 
 	return ed, nil
 }
 
 func (e *edged) syncPod(podCfg *config.PodConfig) {
-	//when starting, send msg to metamanager once to get existing pods
-	info := model.NewMessage("").BuildRouter(e.Name(), e.Group(), e.namespace+"/"+model.ResourceTypePod,
-		model.QueryOperation)
-	beehiveContext.Send(modules.MetaManagerModuleName, *info)
+	// when starting, ask metamanager for the existing pods
+	go e.queryPodsUntilComplete()
 	// rawUpdateChan receives the update events from metamanager or edgecontroller
 	rawUpdateChan := podCfg.Channel(beehiveContext.GetContext(), kubelettypes.ApiserverSource)
 
@@ -322,20 +353,22 @@ func (e *edged) syncPod(podCfg *config.PodConfig) {
 					klog.Errorf("handle podList failed: %v", err)
 					continue
 				}
-				podCfg.SetInitPodReady(true)
+				podCfg.SetInitPodReady(e.podListComplete.Load())
 			} else if op == model.ResponseOperation && resID == "" && result.GetSource() == metamanager.CloudControllerModel {
 				err := e.handlePodListFromEdgeController(content, rawUpdateChan)
 				if err != nil {
 					klog.Errorf("handle podList failed: %v", err)
 					continue
 				}
+				e.podListComplete.Store(true)
 				podCfg.SetInitPodReady(true)
 			} else if op == model.UnholdUpgradeOperation {
 				key := fmt.Sprintf("%s/%s", ns, resID)
 				if updates, exists := e.heldPodUpdates[key]; exists {
 					klog.V(4).Infof("Unholding pod upgrade: %s", key)
 					for _, update := range updates {
-						rawUpdateChan <- update
+						e.unheldPods.Insert(update.Pods[0].UID)
+						e.sendUpdate(update.Pods, rawUpdateChan)
 					}
 					delete(e.heldPodUpdates, key)
 				} else {
@@ -361,6 +394,25 @@ func (e *edged) syncPod(podCfg *config.PodConfig) {
 		default:
 			klog.Errorf("resType is not pod or volume: resType is %s", resType)
 			continue
+		}
+	}
+}
+
+// queryPods asks metamanager for the pods in the local database.
+func (e *edged) queryPods() {
+	info := model.NewMessage("").BuildRouter(e.Name(), e.Group(), e.namespace+"/"+model.ResourceTypePod,
+		model.QueryOperation)
+	beehiveContext.Send(modules.MetaManagerModuleName, *info)
+}
+
+// queryPodsUntilComplete repeats the query, as it may fail and as the list may lack running pods.
+func (e *edged) queryPodsUntilComplete() {
+	for !e.podListComplete.Load() {
+		e.queryPods()
+		select {
+		case <-beehiveContext.Done():
+			return
+		case <-time.After(podListRetryInterval):
 		}
 	}
 }
@@ -392,9 +444,7 @@ func (e *edged) handlePod(op string, content []byte, updatesChan chan<- interfac
 	// pod according to the node name. So in this scenario, we query metadata from edge
 	// database and use func handlePodListFromMetaManager to sync with Kubelet.
 	if op == model.DeleteOperation && reflect.DeepEqual(pod.Spec, v1.PodSpec{}) {
-		info := model.NewMessage("").BuildRouter(e.Name(), e.Group(), e.namespace+"/"+model.ResourceTypePod,
-			model.QueryOperation)
-		beehiveContext.Send(modules.MetaManagerModuleName, *info)
+		e.queryPods()
 		return nil
 	}
 
@@ -422,6 +472,10 @@ func (e *edged) handlePod(op string, content []byte, updatesChan chan<- interfac
 		case model.DeleteOperation:
 			klog.V(4).InfoS("Receive message of deleting pods", "pods", klog.KObjSlice(pods))
 			podOp = kubelettypes.REMOVE
+		}
+		if podOp == kubelettypes.UPDATE {
+			e.sendUpdate(pods, updatesChan)
+			return nil
 		}
 		updates := &kubelettypes.PodUpdate{Op: podOp, Pods: pods, Source: kubelettypes.ApiserverSource}
 		updatesChan <- *updates
@@ -507,6 +561,7 @@ func (e *edged) handlePodListFromMetaManager(content []byte, updatesChan chan<- 
 	}
 
 	var pods []*v1.Pod
+	listed := sets.New[string]()
 	for _, list := range lists {
 		var pod v1.Pod
 		err = json.Unmarshal([]byte(list), &pod)
@@ -515,9 +570,11 @@ func (e *edged) handlePodListFromMetaManager(content []byte, updatesChan chan<- 
 		}
 
 		if filterPodByNodeName(&pod, e.nodeName) {
-			if pod.Annotations[holdUpgradeLabel] == "true" && pod.Status.Phase == v1.PodPending {
+			listed.Insert(string(pod.UID))
+			if pod.Annotations[holdUpgradeLabel] == "true" && pod.Status.Phase == v1.PodPending && !e.unheldPods.Has(pod.UID) {
 				key := fmt.Sprintf("%s/%s", pod.Namespace, pod.Name)
-				e.heldPodUpdates[key] = append(e.heldPodUpdates[key], kubelettypes.PodUpdate{Op: kubelettypes.UPDATE, Pods: []*v1.Pod{&pod}, Source: kubelettypes.ApiserverSource})
+				// Not appended: the row is the pod's latest state, and the list may be read again.
+				e.heldPodUpdates[key] = []kubelettypes.PodUpdate{{Op: kubelettypes.UPDATE, Pods: []*v1.Pod{&pod}, Source: kubelettypes.ApiserverSource}}
 				continue
 			}
 
@@ -525,10 +582,140 @@ func (e *edged) handlePodListFromMetaManager(content []byte, updatesChan chan<- 
 		}
 	}
 
+	if !e.podListComplete.Load() {
+		running, err := e.runningPods()
+		if e.waitForRunningPods(running, listed, err) {
+			if err == nil {
+				// An UPDATE starts the pods of the list, but the kubelet does not take them for all there are.
+				updatesChan <- kubelettypes.PodUpdate{Op: kubelettypes.UPDATE, Pods: withoutNamesakes(pods, running), Source: kubelettypes.ApiserverSource}
+			}
+			return nil
+		}
+		e.podListComplete.Store(true)
+	}
 	updates := &kubelettypes.PodUpdate{Op: kubelettypes.SET, Pods: pods, Source: kubelettypes.ApiserverSource}
 	updatesChan <- *updates
 
 	return nil
+}
+
+// sendUpdate passes the pods on as an UPDATE. Until the pod list is complete it leaves out those
+// that must not start yet: they are in the local database, so a later list has them.
+func (e *edged) sendUpdate(pods []*v1.Pod, updatesChan chan<- interface{}) {
+	if !e.podListComplete.Load() {
+		running, err := e.runningPods()
+		if err != nil {
+			klog.Warningf("Leave pods %v to the next pod list, failed to list the running ones: %v", klog.KObjSlice(pods), err)
+			return
+		}
+		if pods = withoutNamesakes(pods, running); len(pods) == 0 {
+			return
+		}
+	}
+	updatesChan <- kubelettypes.PodUpdate{Op: kubelettypes.UPDATE, Pods: pods, Source: kubelettypes.ApiserverSource}
+}
+
+// withoutNamesakes leaves out the pods that would start next to a running pod of the same name.
+// The kubelet stops that one only once it has the complete list.
+func withoutNamesakes(pods []*v1.Pod, running []*runtimeapi.PodSandboxMetadata) []*v1.Pod {
+	return slices.DeleteFunc(slices.Clone(pods), func(pod *v1.Pod) bool {
+		return slices.ContainsFunc(running, func(m *runtimeapi.PodSandboxMetadata) bool {
+			return m.Namespace == pod.Namespace && m.Name == pod.Name && m.Uid != string(pod.UID)
+		})
+	})
+}
+
+// waitForRunningPods reports whether the pod list has to wait for pods that run on the node but
+// are not in it, as after the loss of the local database: the kubelet would kill them and unmount
+// their volumes. It fetches them from the cloud, and gives up after podListTimeout.
+// err is the one of listing the running pods.
+func (e *edged) waitForRunningPods(running []*runtimeapi.PodSandboxMetadata, listed sets.Set[string], err error) bool {
+	var missing []*runtimeapi.PodSandboxMetadata
+	for _, m := range running {
+		if _, gone := e.gonePods.Load(m.Uid); !gone && !listed.Has(m.Uid) {
+			missing = append(missing, m)
+		}
+	}
+	if err == nil && len(missing) == 0 {
+		return false
+	}
+	now, connected := time.Now(), cloudconnection.IsConnected()
+	if e.podListChecked.IsZero() {
+		klog.Warningf("The local database lacks pods that run on this node, fetching them: %v, err: %v", missing, err)
+	} else if connected {
+		e.podListWaited += now.Sub(e.podListChecked)
+	}
+	e.podListChecked = now
+	if e.podListWaited > podListTimeout {
+		klog.Warningf("Could not fetch these running pods within %v, they will be stopped: %v, err: %v", podListTimeout, missing, err)
+		return false
+	}
+	if connected && len(missing) > 0 && e.fetchingPods.CompareAndSwap(false, true) {
+		go e.fetchPods(missing)
+	}
+	return true
+}
+
+// runningPods returns the pods from the API server that run on the node.
+func (e *edged) runningPods() ([]*runtimeapi.PodSandboxMetadata, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	sandboxes, err := e.KubeletDeps.RemoteRuntimeService.ListPodSandbox(ctx, &runtimeapi.PodSandboxFilter{
+		State: &runtimeapi.PodSandboxStateValue{State: runtimeapi.PodSandboxState_SANDBOX_READY},
+	})
+	if err != nil {
+		return nil, err
+	}
+	var running []*runtimeapi.PodSandboxMetadata
+	for _, s := range sandboxes {
+		// Only a pod of a kubelet has the annotation, and a static pod is not in the database.
+		if s.Annotations[kubelettypes.ConfigSourceAnnotationKey] == kubelettypes.ApiserverSource {
+			running = append(running, s.Metadata)
+		}
+	}
+	return running, nil
+}
+
+// fetchPods gets the pods from the cloud into the local database, where the next pod list finds them.
+// The cloud does not send them by itself, as it takes them for delivered. A patch without changes is
+// the request that returns the pod. It names the UID, so that the API server refuses it for a newer
+// pod of the same name, which may run on another node.
+func (e *edged) fetchPods(missing []*runtimeapi.PodSandboxMetadata) {
+	defer e.fetchingPods.Store(false)
+	var wg sync.WaitGroup
+	for _, m := range missing {
+		// In parallel, as a request without an answer blocks for a minute.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := e.podClient.Pods(m.Namespace).Patch(m.Name, []byte(fmt.Sprintf(`{"metadata":{"uid":%q}}`, m.Uid)))
+			if isPodGone(err) {
+				klog.Infof("Running pod %s/%s with UID %s is not in the cloud any more: %v", m.Namespace, m.Name, m.Uid, err)
+				e.gonePods.Store(m.Uid, nil)
+			} else if err != nil {
+				klog.Warningf("Failed to fetch running pod %s/%s: %v", m.Namespace, m.Name, err)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// isPodGone tells from the error of a patch with the pod's UID that this pod does not exist any more.
+func isPodGone(err error) bool {
+	switch {
+	case apierrors.IsNotFound(err):
+		return true
+	case apierrors.IsInvalid(err):
+		// The name belongs to a pod with another UID.
+		var status apierrors.APIStatus
+		return errors.As(err, &status) && status.Status().Details != nil &&
+			slices.ContainsFunc(status.Status().Details.Causes, func(c metav1.StatusCause) bool { return c.Field == "metadata.uid" })
+	case apierrors.IsForbidden(err):
+		// The name belongs to a pod on another node: the answer of the NodeRestriction admission plugin
+		// when cloudcore acts as the node's user. Any other refusal says nothing about the pod.
+		return strings.Contains(err.Error(), "spec.nodeName")
+	}
+	return false
 }
 
 func (e *edged) handlePodListFromEdgeController(content []byte, updatesChan chan<- interface{}) (err error) {
