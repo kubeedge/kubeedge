@@ -25,7 +25,8 @@ func (o *NodeSelectorOverrider) ApplyOverrides(rawObj *unstructured.Unstructured
 			}
 			deploymentObj.Spec.Template.Spec.NodeSelector = nodeGroupLabel
 		}
-		if len(overriders.TargetNodeLabelSelector.MatchLabels) > 0 {
+		if len(overriders.TargetNodeLabelSelector.MatchLabels) > 0 ||
+			len(overriders.TargetNodeLabelSelector.MatchExpressions) > 0 {
 			nodeAffinity := &corev1.NodeAffinity{
 				RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
 					NodeSelectorTerms: []corev1.NodeSelectorTerm{
@@ -43,6 +44,16 @@ func (o *NodeSelectorOverrider) ApplyOverrides(rawObj *unstructured.Unstructured
 							Key:      key,
 							Operator: corev1.NodeSelectorOpIn,
 							Values:   []string{value},
+						})
+			}
+			// The label selector operators have the same names and meaning as the node selector ones.
+			for _, expr := range overriders.TargetNodeLabelSelector.MatchExpressions {
+				nodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions =
+					append(nodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions,
+						corev1.NodeSelectorRequirement{
+							Key:      expr.Key,
+							Operator: corev1.NodeSelectorOperator(expr.Operator),
+							Values:   expr.Values,
 						})
 			}
 

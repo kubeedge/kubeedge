@@ -4,7 +4,9 @@ import (
 	"fmt"
 
 	core "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/klog/v2"
@@ -34,24 +36,20 @@ type TemplateInfo struct {
 }
 
 func IsNodeSelected(edgeapp appsv1alpha1.EdgeApplication, node core.Node) bool {
-	for _, selector := range edgeapp.Spec.WorkloadScope.TargetNodeLabels {
-		if selector.LabelSelector.MatchLabels != nil {
-			selected := true
-			// Check if all labels in the selector are matched by the node's labels
-			for key, value := range selector.LabelSelector.MatchLabels {
-				if _, ok := node.Labels[key]; !ok {
-					selected = false
-					break
-				}
-				if node.Labels[key] != value {
-					selected = false
-					break
-				}
-			}
-			// If this node is selected by the edgeapplication, no need to check other selectors
-			if selected {
-				return true
-			}
+	for i := range edgeapp.Spec.WorkloadScope.TargetNodeLabels {
+		labelSelector := &edgeapp.Spec.WorkloadScope.TargetNodeLabels[i].LabelSelector
+		// A selector that is not set selects no node.
+		if labelSelector.MatchLabels == nil && len(labelSelector.MatchExpressions) == 0 {
+			continue
+		}
+		selector, err := metav1.LabelSelectorAsSelector(labelSelector)
+		if err != nil {
+			klog.Errorf("invalid label selector in targetNodeLabels of edgeapp %s/%s, %v", edgeapp.Namespace, edgeapp.Name, err)
+			continue
+		}
+		// If this node is selected by the edgeapplication, no need to check other selectors
+		if selector.Matches(labels.Set(node.Labels)) {
+			return true
 		}
 	}
 	return false
