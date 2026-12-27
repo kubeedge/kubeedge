@@ -36,6 +36,7 @@ func (s *PipeStore) Delete(module string) {
 	s.pipeMapLock.Lock()
 	_, exist := s.pipeMap[module]
 	if !exist {
+		s.pipeMapLock.Unlock()
 		klog.Warningf("failed to get pipe, module: %s", module)
 		return
 	}
