@@ -156,7 +156,11 @@ func TestSetOwnerReference(t *testing.T) {
 
 		refs := obj.GetOwnerReferences()
 		require.Len(t, refs, 2)
+		assert.Equal(t, "non-controller-owner", refs[0].Name)
+		assert.Nil(t, refs[0].Controller)
 		assert.Equal(t, "my-edgeapp", refs[1].Name)
+		assert.Equal(t, edgeApp.UID, refs[1].UID)
+		require.NotNil(t, refs[1].Controller)
 		assert.True(t, *refs[1].Controller)
 	})
 
@@ -178,6 +182,8 @@ func TestSetOwnerReference(t *testing.T) {
 		require.Len(t, refs, 1)
 		assert.Equal(t, "my-edgeapp", refs[0].Name)
 		assert.Equal(t, edgeApp.UID, refs[0].UID)
+		require.NotNil(t, refs[0].Controller)
+		assert.True(t, *refs[0].Controller)
 	})
 
 	t.Run("adds OwnerReference when none exist", func(t *testing.T) {
@@ -187,6 +193,7 @@ func TestSetOwnerReference(t *testing.T) {
 		refs := obj.GetOwnerReferences()
 		require.Len(t, refs, 1)
 		assert.Equal(t, "my-edgeapp", refs[0].Name)
+		require.NotNil(t, refs[0].Controller)
 		assert.True(t, *refs[0].Controller)
 	})
 }
