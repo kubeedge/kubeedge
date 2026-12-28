@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"flag"
 	"net/http"
-	"os"
 	"testing"
 	"time"
 
@@ -124,6 +123,10 @@ func TestVerifyAuthorization(t *testing.T) {
 }
 
 func TestVerifyAuthorizationDoesNotLogToken(t *testing.T) {
+	previousKey := hubconfig.Config.CaKey
+	t.Cleanup(func() { hubconfig.Config.CaKey = previousKey })
+	defer klog.CaptureState().Restore()
+
 	const cakey = `MHcCAQEEIJQgy45Hw91mXm3pRXwxwDg4BgR4DY1UvHlzm/JXr9K6oAoGCCqGSM49AwEHoUQDQgAEq4Rd11aJ/FXEYBE2YCUMjRZVpqytxDBq2anuzokPculGaTrSDiRy1IKukPhlg34bq7J6wqkF0cmFUvcTjtReqw==`
 	cakeyDer, err := base64.StdEncoding.DecodeString(cakey)
 	require.NoError(t, err)
@@ -141,16 +144,13 @@ func TestVerifyAuthorizationDoesNotLogToken(t *testing.T) {
 	require.NoError(t, fs.Set("v", "4"))
 	klog.LogToStderr(false)
 	klog.SetOutput(&buf)
-	defer func() {
-		klog.Flush()
-		klog.SetOutput(os.Stderr)
-		klog.LogToStderr(true)
-	}()
+	defer klog.Flush()
 
 	code, err := verifyAuthorization("Bearer " + signedToken)
 	klog.Flush()
 
 	require.Equal(t, http.StatusOK, code)
 	require.NoError(t, err)
+	require.Contains(t, buf.String(), "verifying authorization token")
 	require.NotContains(t, buf.String(), signedToken)
 }
