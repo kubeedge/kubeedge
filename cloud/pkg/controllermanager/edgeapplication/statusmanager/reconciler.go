@@ -156,7 +156,7 @@ func (r *statusReconciler) update(
 	sort.Slice(edgeApp.Status.WorkloadStatus, func(i, j int) bool {
 		return edgeApp.Status.WorkloadStatus[i].Identifier.Ordinal < edgeApp.Status.WorkloadStatus[j].Identifier.Ordinal
 	})
-	if err := r.Client.Status().Update(ctx, edgeApp); err != nil {
+	if err := utils.HideInvalidValues(r.Client.Status().Update(ctx, edgeApp)); err != nil {
 		return fmt.Errorf("failed to update status of EdgeApplication %s/%s, %v", edgeApp.Namespace, edgeApp.Name, err)
 	}
 	klog.V(4).Infof("successfully update status of edgeapp %s/%s for obj %s/%s of gvk %s/%s, Kind %s with value %s",

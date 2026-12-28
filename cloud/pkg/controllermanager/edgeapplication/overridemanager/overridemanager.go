@@ -19,6 +19,11 @@ type overrideOption struct {
 	Value interface{} `json:"value,omitempty"`
 }
 
+// String leaves out the value, which may hold a secret.
+func (o overrideOption) String() string {
+	return o.Op + " " + o.Path
+}
+
 // Overrider manages override operation
 type Overrider interface {
 	ApplyOverrides(rawObjs *unstructured.Unstructured, overrideInfo OverriderInfo) error

@@ -27,7 +27,7 @@ func (o *CommandOverrider) ApplyOverrides(rawObj *unstructured.Unstructured, ove
 			return err
 		}
 
-		klog.V(4).Infof("Parsed JSON patches by commandOverriders(%+v): %+v", commandOverriders[index], patches)
+		klog.V(4).Infof("Parsed JSON patches by commandOverriders for container %s: %v", commandOverriders[index].ContainerName, patches)
 		if err = applyJSONPatch(rawObj, patches); err != nil {
 			return err
 		}
@@ -57,14 +57,10 @@ func buildCommandArgsPatches(target string, rawObj *unstructured.Unstructured, c
 
 func buildCommandArgsPatchesWithPath(target string, specContainersPath string, rawObj *unstructured.Unstructured, commandRunOverrider *v1alpha1.CommandArgsOverrider) ([]overrideOption, error) {
 	patches := make([]overrideOption, 0)
-	containers, ok, err := unstructured.NestedSlice(rawObj.Object, strings.Split(specContainersPath, pathSplit)...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to retrieves path(%s) from rawObj, error: %v", specContainersPath, err)
+	containers, err := getContainers(rawObj, specContainersPath)
+	if err != nil || len(containers) == 0 {
+		return nil, err
 	}
-	if !ok || len(containers) == 0 {
-		return nil, nil
-	}
-	klog.V(4).Infof("buildCommandArgsPatchesWithPath containers info (%+v)", containers)
 	for index, container := range containers {
 		if container.(map[string]interface{})["name"] == commandRunOverrider.ContainerName {
 			commandArgsPath := fmt.Sprintf("/%s/%d/%s", specContainersPath, index, target)
@@ -80,7 +76,7 @@ func buildCommandArgsPatchesWithPath(target string, specContainersPath string, r
 				patch, _ = acquireReplaceOverrideOption(commandArgsPath, commandArgsValue, commandRunOverrider)
 			}
 
-			klog.V(4).Infof("[buildCommandArgsPatchesWithPath] containers patch info (%+v)", patch)
+			klog.V(4).Infof("[buildCommandArgsPatchesWithPath] containers patch info (%v)", patch)
 			patches = append(patches, patch)
 		}
 	}

@@ -175,11 +175,13 @@ func (c *Controller) syncEdgeApplication(ctx context.Context, edgeApp *appsv1alp
 	for _, tmplInfo := range modifiedTmplInfos {
 		tmpl := tmplInfo.Template
 		if err := c.applyTemplate(ctx, tmpl); err != nil {
-			klog.Errorf("failed to apply overridden template of EdgeApplication %s/%s, %v, template: %v", edgeApp.Namespace, edgeApp.Name, err, tmpl)
+			klog.Errorf("failed to apply overridden template %s/%s of gvk %s of EdgeApplication %s/%s, %v",
+				tmpl.GetNamespace(), tmpl.GetName(), tmpl.GroupVersionKind(), edgeApp.Namespace, edgeApp.Name, err)
 			errs = append(errs, err)
 			continue
 		}
-		klog.V(4).Infof("successfully applied overridden template of EdgeApplication %s/%s, template: %v", edgeApp.Namespace, edgeApp.Name, tmpl)
+		klog.V(4).Infof("successfully applied overridden template %s/%s of gvk %s of EdgeApplication %s/%s",
+			tmpl.GetNamespace(), tmpl.GetName(), tmpl.GroupVersionKind(), edgeApp.Namespace, edgeApp.Name)
 	}
 
 	// 4. delete resources that have been removed from the manifests
@@ -304,7 +306,7 @@ func (c *Controller) updateStatus(ctx context.Context, edgeApp *appsv1alpha1.Edg
 
 	newEdgeApp := edgeApp.DeepCopy()
 	newEdgeApp.Status.WorkloadStatus = newStatus
-	return c.Client.Status().Patch(ctx, newEdgeApp, client.MergeFrom(edgeApp))
+	return utils.HideInvalidValues(c.Client.Status().Patch(ctx, newEdgeApp, client.MergeFrom(edgeApp)))
 }
 
 func (c *Controller) ifObjExists(ctx context.Context, obj *unstructured.Unstructured) (bool, *unstructured.Unstructured, error) {
@@ -325,8 +327,9 @@ func (c *Controller) updateTemplate(ctx context.Context, tmpl *unstructured.Unst
 	if _, ok := curObj.GetAnnotations()[constants.LastAppliedTemplateAnnotationKey]; !ok {
 		klog.Warningf("cannot find LastAppliedTemplateAnnotation on obj %s/%s of gvk %s, update it with new template",
 			curObj.GetNamespace(), curObj.GetName(), curObj.GroupVersionKind())
-		if err := c.Client.Update(ctx, tmpl); err != nil {
-			return fmt.Errorf("failed to update object with template %s, %v", tmpl, err)
+		if err := utils.HideInvalidValues(c.Client.Update(ctx, tmpl)); err != nil {
+			return fmt.Errorf("failed to update object with template %s/%s of gvk %s, %v",
+				tmpl.GetNamespace(), tmpl.GetName(), tmpl.GroupVersionKind(), err)
 		}
 		return nil
 	}
@@ -394,19 +397,19 @@ func (c *Controller) applyTemplate(ctx context.Context, tmpl *unstructured.Unstr
 	if exists {
 		// the obj has already exited in the cluster
 		// try to update it
-		klog.V(4).Infof("object %s/%s of gvk %s has already existed, try to update it with template: %v", ns, name, gvk, tmpl)
+		klog.V(4).Infof("object %s/%s of gvk %s has already existed, try to update it", ns, name, gvk)
 		if err := c.updateTemplate(ctx, tmpl, curObj); err != nil {
 			klog.Errorf("failed to update the object %s/%s, gvk: %s, %v", ns, name, gvk, err)
 			return err
 		}
 	} else {
-		klog.V(4).Infof("try to create object %s/%s of gvk %s with template: %v", ns, name, gvk, tmpl)
+		klog.V(4).Infof("try to create object %s/%s of gvk %s", ns, name, gvk)
 		if err := addOrUpdateLastAppliedTemplateAnnotation(tmpl); err != nil {
 			return fmt.Errorf("failed to add LastAppliedTemplateAnnotation to obj %s/%s of gvk %s, %v",
 				tmpl.GetNamespace(), tmpl.GetName(), tmpl.GroupVersionKind(), err)
 		}
-		if err := c.Client.Create(ctx, tmpl); err != nil {
-			klog.Errorf("failed to create the object %s/%s of gvk %s with template: %v, %v", ns, name, gvk, tmpl, err)
+		if err := utils.HideInvalidValues(c.Client.Create(ctx, tmpl)); err != nil {
+			klog.Errorf("failed to create the object %s/%s of gvk %s, %v", ns, name, gvk, err)
 			return err
 		}
 	}
@@ -479,13 +482,13 @@ func (c *Controller) addOrUpdateLastContainedResourcesAnnotation(ctx context.Con
 		return nil
 	}
 	newEdgeApp.Annotations[constants.LastContainedResourcesAnnotationKey] = string(infosJSON)
-	return c.Client.Patch(ctx, newEdgeApp, client.MergeFrom(edgeApp))
+	return utils.HideInvalidValues(c.Client.Patch(ctx, newEdgeApp, client.MergeFrom(edgeApp)))
 }
 
 func (c *Controller) update(ctx context.Context, tmpl *unstructured.Unstructured, curObj *unstructured.Unstructured) error {
 	if c.UseServerSideApply {
-		if err := c.Client.Update(ctx, tmpl); err != nil {
-			return fmt.Errorf("failed to update object with template %s, %v", tmpl, err)
+		if err := utils.HideInvalidValues(c.Client.Update(ctx, tmpl)); err != nil {
+			return fmt.Errorf("failed to update object with template, %v", err)
 		}
 		return nil
 	}
@@ -500,11 +503,12 @@ func (c *Controller) update(ctx context.Context, tmpl *unstructured.Unstructured
 	}
 	oldJSON = []byte(anno)
 	if newJSON, err = tmpl.MarshalJSON(); err != nil {
-		return fmt.Errorf("failed to serialize template as json %v, %s", tmpl, err)
+		return fmt.Errorf("failed to serialize template as json, %v", err)
 	}
 	mergePatch, err := jsonpatch.CreateMergePatch(oldJSON, newJSON)
 	if err != nil {
-		return fmt.Errorf("cannot get merge patch for error %v, old json: %s, new json: %s", err, oldJSON, newJSON)
+		return fmt.Errorf("cannot get merge patch, old json: %d bytes, new json: %d bytes, err: %v",
+			len(oldJSON), len(newJSON), err)
 	}
 
 	if curObjectJSON, err = curObj.MarshalJSON(); err != nil {
@@ -512,16 +516,16 @@ func (c *Controller) update(ctx context.Context, tmpl *unstructured.Unstructured
 			curObj.GetNamespace(), curObj.GetName(), curObj.GroupVersionKind(), err)
 	}
 	if newObjectJSON, err = jsonpatch.MergePatch(curObjectJSON, mergePatch); err != nil {
-		return fmt.Errorf("failed to apply json merge patch to current obj %s/%s of gvk %s, merge patch: %s, err: %v",
-			curObj.GetNamespace(), curObj.GetName(), curObj.GroupVersionKind(), string(mergePatch), err)
+		return fmt.Errorf("failed to apply json merge patch to current obj %s/%s of gvk %s, merge patch: %d bytes, err: %v",
+			curObj.GetNamespace(), curObj.GetName(), curObj.GroupVersionKind(), len(mergePatch), err)
 	}
-	newObj := &unstructured.Unstructured{}
-	if _, _, err = c.Serializer.Decode(newObjectJSON, nil, newObj); err != nil {
-		return fmt.Errorf("failed to decode json of new object as new object for error: %v, json: %s", err, string(newObjectJSON))
+	newObj, err := utils.DecodeTemplate(c.Serializer, newObjectJSON)
+	if err != nil {
+		return fmt.Errorf("failed to decode json of new object, %d bytes, err: %v", len(newObjectJSON), err)
 	}
 
-	if err := c.Client.Patch(ctx, newObj, client.MergeFrom(curObj)); err != nil {
-		return fmt.Errorf("failed to update obj as %v, %v", newObj, err)
+	if err := utils.HideInvalidValues(c.Client.Patch(ctx, newObj, client.MergeFrom(curObj))); err != nil {
+		return fmt.Errorf("failed to patch object, %v", err)
 	}
 	return nil
 }
