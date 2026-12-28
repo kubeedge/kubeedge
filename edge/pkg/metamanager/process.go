@@ -173,7 +173,12 @@ func processDeletePodDB(message model.Message, ms *dbclient.MetaService) error {
 		return err
 	}
 
-	num, err := ms.DeleteMetaByKeyAndPodUID(message.GetResource(), string(msgPod.UID))
+	podUID := dbclient.PodUIDFromJSON(msgContent)
+	if podUID == "" {
+		return nil
+	}
+
+	num, err := ms.DeleteMetaByKeyAndPodUID(message.GetResource(), podUID)
 	if err != nil {
 		return err
 	}

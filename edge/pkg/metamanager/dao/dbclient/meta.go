@@ -17,6 +17,8 @@ limitations under the License.
 package dbclient
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -32,7 +34,12 @@ type MetaService struct {
 }
 
 func NewMetaService() *MetaService {
-	return &MetaService{db: dao.GetDB()}
+	return NewMetaServiceWithDB(dao.GetDB())
+}
+
+// NewMetaServiceWithDB creates a metadata service using the supplied database.
+func NewMetaServiceWithDB(db *gorm.DB) *MetaService {
+	return &MetaService{db: db}
 }
 
 // SaveMeta saves meta to db
@@ -60,14 +67,78 @@ func (s *MetaService) DeleteMetaByKey(key string) error {
 	return s.db.Where("key = ?", key).Delete(&models.Meta{}).Error
 }
 
-// DeleteMetaByKeyAndPodUID deletes meta by key and podUID from value field
+// DeleteMetaByKeyAndPodUID deletes cached metadata only when the Pod UID matches.
 func (s *MetaService) DeleteMetaByKeyAndPodUID(key, podUID string) (int64, error) {
-	result := s.db.Where("key = ? AND value LIKE ?", key, "%"+podUID+"%").Delete(&models.Meta{})
-	if result.Error != nil {
-		klog.Errorf("delete pod by key %s and podUID %s failed, err: %v", key, podUID, result.Error)
-		return 0, result.Error
+	if podUID == "" {
+		return 0, nil
 	}
-	return result.RowsAffected, nil
+
+	var deleted int64
+	// Read and delete in the same transaction so a replacement cannot be
+	// deleted based on the UID of an earlier cached Pod.
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var meta models.Meta
+		result := tx.Select("value").Where("key = ?", key).Find(&meta)
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
+		}
+
+		if PodUIDFromJSON([]byte(meta.Value)) != podUID {
+			return nil
+		}
+
+		result = tx.Where("key = ?", key).Delete(&models.Meta{})
+		deleted = result.RowsAffected
+		return result.Error
+	})
+	if err != nil {
+		klog.Errorf("delete pod by key %s and podUID %s failed, err: %v", key, podUID, err)
+		return 0, err
+	}
+	return deleted, nil
+}
+
+// PodUIDFromJSON returns the Pod UID when metadata and uid each occur once.
+// Missing, malformed, or ambiguous metadata yields an empty UID.
+func PodUIDFromJSON(data []byte) string {
+	if !json.Valid(data) {
+		return ""
+	}
+	metadata := uniqueJSONMember(data, "metadata")
+	var uid string
+	if err := json.Unmarshal(uniqueJSONMember(metadata, "uid"), &uid); err != nil {
+		return ""
+	}
+	return uid
+}
+
+// uniqueJSONMember returns a member of an already validated JSON object only
+// when its name occurs once, using the case folding of Go's JSON decoder.
+func uniqueJSONMember(data []byte, name string) json.RawMessage {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
+		return nil
+	}
+
+	var member json.RawMessage
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil
+		}
+		if key, ok := token.(string); ok && strings.EqualFold(key, name) {
+			if member != nil {
+				return nil
+			}
+			member = value
+		}
+	}
+	return member
 }
 
 // UpdateMeta updates a meta entry (all fields)
