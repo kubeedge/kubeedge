@@ -117,7 +117,8 @@ func TestUpgradeEdgeInvalidRequests(t *testing.T) {
 	})
 
 	t.Run("oversized body returns 400", func(t *testing.T) {
-		oversized := bytes.Repeat([]byte("a"), int(millionByte)+1)
+		// Keep the request valid JSON so only the size check can reject it.
+		oversized := append([]byte("{}"), bytes.Repeat([]byte(" "), int(millionByte)-1)...)
 		req := httptest.NewRequest(http.MethodPost, "/upgrade", bytes.NewReader(oversized))
 		rec := httptest.NewRecorder()
 		container.ServeHTTP(rec, req)
