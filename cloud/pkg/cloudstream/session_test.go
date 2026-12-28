@@ -585,7 +585,12 @@ func TestSession_ProxyTunnelMessageToApiserverDoesNotHoldLockAcrossWrite(t *test
 	}
 
 	close(blockedConn.releaseWrite)
-	require.NoError(t, <-proxyDone)
+	select {
+	case err := <-proxyDone:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("proxy did not return after the blocked write was released")
+	}
 }
 
 func TestSession_CloseUnblocksTunnelBeforeNotifyingConnections(t *testing.T) {
@@ -740,7 +745,12 @@ func TestSession_DeleteAPIServerConnectionWaitsForWriteAndRejectsLateWrites(t *t
 	}
 
 	close(writer.releaseWrite)
-	require.NoError(t, <-proxyDone)
+	select {
+	case err := <-proxyDone:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("proxy did not return after the blocked write was released")
+	}
 
 	select {
 	case <-deleteDone:
