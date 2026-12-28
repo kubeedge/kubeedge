@@ -381,9 +381,9 @@ func (w *workers) addJob(node v1alpha1.TaskStatus, index int, e *Executor) error
 		w.Unlock()
 		return fmt.Errorf("workers is stopped")
 	}
-	if len(w.jobs) >= w.number {
+	if count := len(w.jobs); count >= w.number {
 		w.Unlock()
-		return fmt.Errorf("workers are all running, %v/%v", len(w.jobs), w.number)
+		return fmt.Errorf("workers are all running, %v/%v", count, w.number)
 	}
 	w.jobs[node.NodeName] = index
 	w.Unlock()
