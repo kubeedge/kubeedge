@@ -305,8 +305,6 @@ func TestUnInitReleasesBlockedReceive(t *testing.T) {
 }
 
 func TestInitTLSVerification(t *testing.T) {
-	newTestServer(t)
-
 	t.Run("rejects invalid CA PEM", func(t *testing.T) {
 		badCAFile := t.TempDir() + "/bad-ca.crt"
 		if err := os.WriteFile(badCAFile, []byte("not-a-valid-pem"), 0600); err != nil {
@@ -316,10 +314,13 @@ func TestInitTLSVerification(t *testing.T) {
 		if err := qc.Init(); err == nil {
 			qc.UnInit()
 			t.Fatal("expected Init() to fail with invalid CA PEM, got nil")
+		} else if err.Error() != "cannot parse the certificates" {
+			t.Fatalf("expected a CA parsing error before dialing, got %v", err)
 		}
 	})
 
 	t.Run("rejects untrusted server certificate", func(t *testing.T) {
+		newTestServer(t)
 		untrustedDir := t.TempDir()
 		if err := util.GenerateTestCertificate(untrustedDir+"/", "other-ca", "other-ca"); err != nil {
 			t.Fatalf("failed to generate untrusted CA cert: %v", err)
