@@ -513,6 +513,30 @@ func TestCreateDMIClient_Concurrent(t *testing.T) {
 	assert.NotNil(t, dc)
 }
 
+func TestGetDMIClientConnIsolatesCalls(t *testing.T) {
+	sock, cleanup := startUnixServer(t, &fakeMapperServer{})
+	defer cleanup()
+	dcs := freshClients()
+	if err := dcs.CreateDMIClient("modbus", sock, false); err != nil {
+		t.Fatal(err)
+	}
+	first, err := dcs.getDMIClientConn("modbus")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.close()
+	second, err := dcs.getDMIClientConn("modbus")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.close()
+	assert.NotSame(t, first, second)
+	assert.NotSame(t, first.Conn, second.Conn)
+	assert.NoError(t, dcs.CreateDMIClient("modbus", sock+".new", false))
+	assert.Equal(t, sock, first.socket)
+	assert.Equal(t, sock, second.socket)
+}
+
 func TestRegisterDevice_Concurrent(t *testing.T) {
 	fake := &fakeMapperServer{}
 	sock, cleanup := startUnixServer(t, fake)
