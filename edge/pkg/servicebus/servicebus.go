@@ -8,8 +8,11 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -250,7 +253,16 @@ func processMessage(msg *beehiveModel.Message) {
 
 		//send message with resource to the edge part
 		operation := httpRequest.Method
-		targetURL := "http://127.0.0.1:" + r[0] + r[1]
+		targetURL, err := localTargetURL(r[0], r[1])
+		if err != nil {
+			m := "the format of resource " + resource + " is incorrect, err: " + err.Error()
+			code := http.StatusBadRequest
+			klog.Warning(m)
+			if response, err := buildErrorResponse(msg.GetID(), m, code); err == nil {
+				beehiveContext.SendToGroup(modules.HubGroup, response)
+			}
+			return
+		}
 		resp, err := uc.HTTPDo(operation, targetURL, httpRequest.Header, httpRequest.Body)
 		if err != nil {
 			m := "error to call service"
@@ -281,6 +293,34 @@ func processMessage(msg *beehiveModel.Message) {
 			SetResourceOperation("", beehiveModel.UploadOperation).FillBody(response)
 		beehiveContext.SendToGroup(modules.HubGroup, *responseMsg)
 	}
+}
+
+// localTargetURL builds the URL of the local service a router message is
+// forwarded to. The port comes from the "service_port" property of the
+// ServiceBus RuleEndpoint and the target from the "path" property of the Rule,
+// so neither is allowed into the authority of the URL: a target such as
+// "@169.254.169.254/" would otherwise make "127.0.0.1:<port>" the userinfo of
+// the request and send it, with the headers and body of the message, to that
+// host instead.
+func localTargetURL(port, target string) (string, error) {
+	if p, err := strconv.ParseUint(port, 10, 16); err != nil || p == 0 {
+		return "", fmt.Errorf("service port %q is not in range 1-65535", port)
+	}
+	if !strings.HasPrefix(target, "/") {
+		target = "/" + target
+	}
+	ref, err := url.Parse(target)
+	if err != nil {
+		return "", fmt.Errorf("target %q is not a path: %v", target, err)
+	}
+	u := url.URL{
+		Scheme:   "http",
+		Host:     net.JoinHostPort("127.0.0.1", port),
+		Path:     ref.Path,
+		RawPath:  ref.RawPath,
+		RawQuery: ref.RawQuery,
+	}
+	return u.String(), nil
 }
 
 // buildTLSConfig constructs a *tls.Config for server-only TLS from the given
