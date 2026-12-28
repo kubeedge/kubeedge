@@ -80,6 +80,12 @@ func TestMakeTLSConfigFromCAFileInvalidContentReturnsErrorWithoutPanic(t *testin
 	ls := &MetaServer{}
 	dir := t.TempDir()
 
+	t.Run("missing CA file", func(t *testing.T) {
+		cfg, err := ls.makeTLSConfigFromCAFile(filepath.Join(dir, "missing.crt"))
+		require.ErrorContains(t, err, "read CA failed")
+		assert.Nil(t, cfg)
+	})
+
 	for _, tc := range []struct {
 		name    string
 		content []byte
@@ -110,6 +116,7 @@ func TestMakeTLSConfigFromCAFileLoadsAllCertsInBundle(t *testing.T) {
 	ls := &MetaServer{}
 	cfg, err := ls.makeTLSConfigFromCAFile(bundlePath)
 	require.NoError(t, err)
+	require.NotNil(t, cfg)
 	require.NotNil(t, cfg.ClientCAs)
 
 	_, err = leaf1.Verify(x509.VerifyOptions{
