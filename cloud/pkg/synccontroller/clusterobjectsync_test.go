@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -429,6 +430,17 @@ func TestSendClusterObjectSyncEventDirect(t *testing.T) {
 	assert.True(t, sendCalled, "Send should have been called")
 }
 
+func TestWithSpecTypeMetaPreservesExistingKind(t *testing.T) {
+	obj := &unstructured.Unstructured{}
+	gvk := schema.GroupVersionKind{Group: "example.io", Version: "v1", Kind: "Widget"}
+	obj.SetGroupVersionKind(gvk)
+	spec := v1alpha1.ObjectSyncSpec{ObjectKind: "Other", ObjectAPIVersion: "example.io/v2"}
+
+	got := withSpecTypeMeta(obj, "test-sync", spec)
+	assert.Same(t, obj, got)
+	assert.Equal(t, gvk, obj.GroupVersionKind())
+}
+
 func TestSendClusterObjectSyncEventSetsTypeMeta(t *testing.T) {
 	backup := setupTest()
 	defer backup.restore()
@@ -466,7 +478,8 @@ func TestSendClusterObjectSyncEventSetsTypeMeta(t *testing.T) {
 
 		assert.True(t, sendCalled, "sendToEdge should have been called")
 		runtimeContent, ok := sentContent.(runtime.Object)
-		assert.True(t, ok, "sent content should be a runtime.Object")
+		require.True(t, ok, "sent content should be a runtime.Object")
+		require.NotSame(t, cachedObj, runtimeContent)
 		assert.Equal(t, schema.GroupVersionKind{
 			Group:   "example.io",
 			Version: "v1alpha1",
