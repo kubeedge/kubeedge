@@ -321,6 +321,7 @@ func TestConcurrentDeviceStatusAndTwinUpdates(t *testing.T) {
 			},
 		},
 	}
+	original := initialStatus.DeepCopy()
 	dc.deviceStatusManager.DeviceStatus.Store("default/dev1", initialStatus)
 
 	uc := &UpstreamController{
@@ -376,14 +377,14 @@ func TestConcurrentDeviceStatusAndTwinUpdates(t *testing.T) {
 	wg.Wait()
 
 	// Original pointer seeded into cache must remain untouched.
-	assert.Equal(t, "unknown", initialStatus.Status.State)
-	assert.Equal(t, "0", initialStatus.Status.Twins[0].Reported.Value)
-	assert.Equal(t, "0", initialStatus.Status.Twins[1].Reported.Value)
+	assert.Equal(t, original, initialStatus)
 
 	// Final cached DeviceStatus must preserve both state and twin updates.
 	val, exists := dc.deviceStatusManager.DeviceStatus.Load("default/dev1")
 	require.True(t, exists)
 	finalStatus := val.(*v1beta1.DeviceStatus)
+	require.NotSame(t, initialStatus, finalStatus)
+	require.Len(t, finalStatus.Status.Twins, 2)
 	assert.Equal(t, "online", finalStatus.Status.State)
 	assert.Equal(t, "1000", finalStatus.Status.LastOnlineTime)
 	byName := make(map[string]string, len(finalStatus.Status.Twins))
