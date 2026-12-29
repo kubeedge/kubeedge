@@ -62,7 +62,7 @@ func DataHandler(ctx context.Context, twin *common.Twin, client *driver.Customiz
 				err = dbConfig.AddData(dataModel, dbClient)
 				if err != nil {
 					klog.Errorf("influx database add data error: %v", err)
-					return
+					continue
 				}
 			case <-ctx.Done():
 				dbConfig.CloseSession(dbClient)
