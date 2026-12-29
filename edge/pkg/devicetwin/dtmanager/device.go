@@ -254,8 +254,11 @@ func DealMsgAttr(context *dtcontext.DTContext, deviceID string, msgAttrs map[str
 
 	for key, msgAttr := range msgAttrs {
 		if attr, exist := attrs[key]; exist {
-			if msgAttr == nil && dealType == 0 {
-				if *attr.Optional {
+			if msgAttr == nil {
+				// A null attribute deletes an optional attribute on update. An
+				// attribute stored without "optional" is optional by default,
+				// the same default MsgAttrToDeviceAttr uses when adding it.
+				if dealType == 0 && (attr.Optional == nil || *attr.Optional) {
 					deletes = append(deletes, models.DeviceDelete{DeviceID: deviceID, Name: key})
 					result[key] = nil
 					delete(attrs, key)
@@ -289,7 +292,8 @@ func DealMsgAttr(context *dtcontext.DTContext, deviceID string, msgAttrs map[str
 				}
 			}
 			if msgAttr.Optional != nil {
-				if *msgAttr.Optional != *attr.Optional && *attr.Optional {
+				attrOptional := attr.Optional == nil || *attr.Optional
+				if *msgAttr.Optional != attrOptional && attrOptional {
 					optional := *msgAttr.Optional
 					cols["optional"] = optional
 					attr.Optional = &optional
@@ -303,6 +307,11 @@ func DealMsgAttr(context *dtcontext.DTContext, deviceID string, msgAttrs map[str
 				delete(result, key)
 			}
 		} else {
+			if msgAttr == nil {
+				// A null attribute for an attribute the device does not have
+				// deletes nothing.
+				continue
+			}
 			deviceAttr := dttype.MsgAttrToDeviceAttr(key, msgAttr)
 			deviceAttr.DeviceID = deviceID
 			deviceAttr.Value = msgAttr.Value
