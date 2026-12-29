@@ -23,6 +23,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/stretchr/testify/assert"
@@ -30,7 +31,9 @@ import (
 	"k8s.io/klog/v2"
 
 	operationsv1alpha2 "github.com/kubeedge/api/apis/operations/v1alpha2"
+	"github.com/kubeedge/kubeedge/edge/pkg/common/message"
 	"github.com/kubeedge/kubeedge/edge/pkg/metamanager/dao/dbclient"
+	taskmsg "github.com/kubeedge/kubeedge/pkg/nodetask/message"
 )
 
 const (
@@ -200,4 +203,55 @@ func TestConfigUpdateJobUpdateConfig(t *testing.T) {
 		resp := h.updateConfig(ctx, jobName, nodeName, specser)
 		require.NoError(t, resp.Error())
 	})
+}
+
+func TestConfigUpdateJobReportActionStatus(t *testing.T) {
+	var (
+		jobName  = "test-job"
+		nodeName = "node1"
+	)
+	cases := []struct {
+		name   string
+		resp   ActionResponse
+		action string
+		succ   bool
+	}{
+		{
+			name:   "check successful",
+			resp:   &configUpdateJobActionResponse{},
+			action: string(operationsv1alpha2.ConfigUpdateJobActionCheck),
+			succ:   true,
+		},
+		{
+			name: "backup failed",
+			resp: &configUpdateJobActionResponse{
+				baseActionResponse: baseActionResponse{err: errors.New("test error")},
+			},
+			action: string(operationsv1alpha2.ConfigUpdateJobActionBackUp),
+		},
+	}
+
+	h := configUpdateJobActionHandler{
+		logger: klog.Background(),
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var reported bool
+			patches := gomonkey.NewPatches()
+			defer patches.Reset()
+
+			patches.ApplyFunc(message.ReportNodeTaskStatus, func(res taskmsg.Resource, msgbody taskmsg.UpstreamMessage) {
+				reported = true
+				assert.Equal(t, operationsv1alpha2.ResourceConfigUpdateJob, res.ResourceType)
+				assert.Equal(t, c.action, msgbody.Action)
+				assert.Equal(t, c.succ, msgbody.Succ)
+				// The cloud uses the finish time to check the node task timeout.
+				_, err := time.Parse(time.RFC3339, msgbody.FinishTime)
+				assert.NoError(t, err)
+			})
+
+			h.reportActionStatus(jobName, nodeName, c.action, c.resp)
+			assert.True(t, reported)
+		})
+	}
 }
