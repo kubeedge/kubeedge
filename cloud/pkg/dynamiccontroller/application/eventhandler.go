@@ -178,8 +178,9 @@ func (c *CommonResourceEventHandler) DeleteListener(s *SelectorListener) {
 func (c *CommonResourceEventHandler) dispatchEvents() {
 	for event := range c.events {
 		klog.V(4).Infof("[metaserver/resourceEventHandler] handler(%v), send obj event{%v/%v} to listeners", c.gvr, event.Type, event.Object.GetObjectKind().GroupVersionKind().String())
+		shared := &sharedEvent{Event: event}
 		for _, listener := range c.listenerManager.GetListenersForGVR(c.gvr) {
-			listener.sendObj(event, c.messageLayer)
+			listener.sendObj(shared, c.messageLayer)
 		}
 	}
 	klog.Warningf("[metaserver/resourceEventHandler] handler(%v) stopped!", c.gvr.String())

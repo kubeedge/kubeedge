@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
@@ -166,7 +167,7 @@ func TestSendObjWithNonMatchingSelector(t *testing.T) {
 		Object: testObj,
 	}
 
-	listener.sendObj(event, mockML)
+	listener.sendObj(&sharedEvent{Event: event}, mockML)
 
 	mockML.AssertNotCalled(t, "BuildResource")
 	mockML.AssertNotCalled(t, "Send")
@@ -192,7 +193,7 @@ func TestSendObjWithMetaAccessorError(t *testing.T) {
 		Object: invalidObj,
 	}
 
-	listener.sendObj(event, mockML)
+	listener.sendObj(&sharedEvent{Event: event}, mockML)
 
 	mockML.AssertNotCalled(t, "BuildResource")
 	mockML.AssertNotCalled(t, "Send")
@@ -348,6 +349,32 @@ func TestSendAllObjectsSetsTypeMeta(t *testing.T) {
 			// The object is shared with the informer cache: the GVK must be
 			// set on the sent copy only, not on it (as util.SetMetaType would).
 			assert.Equal(t, cached, tt.obj, "informer cache object was modified")
+		})
+	}
+}
+
+func TestSharedEventCopiesAreIndependent(t *testing.T) {
+	typed := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name:   "p1",
+		Labels: map[string]string{"app": "demo"},
+	}}
+	content, err := convertToUnstructured(typed)
+	assert.NoError(t, err)
+
+	for name, obj := range map[string]runtime.Object{"typed": typed, "unstructured": content} {
+		t.Run(name, func(t *testing.T) {
+			event := &sharedEvent{Event: watch.Event{Type: watch.Modified, Object: obj}}
+			first, err := event.copyContent()
+			assert.NoError(t, err)
+			first.Object["metadata"].(map[string]interface{})["labels"].(map[string]interface{})["app"] = "changed"
+
+			second, err := event.copyContent()
+			assert.NoError(t, err)
+			assert.Equal(t, "demo", second.GetLabels()["app"])
+
+			accessor, err := meta.Accessor(obj)
+			assert.NoError(t, err)
+			assert.Equal(t, "demo", accessor.GetLabels()["app"])
 		})
 	}
 }
