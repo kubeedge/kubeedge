@@ -112,7 +112,7 @@ func verifyCertSubject(cert *x509.Certificate, nodeName string) error {
 
 // verifyAuthorization verifies the token from EdgeCore CSR
 func verifyAuthorization(authorization string) (int, error) {
-	klog.V(4).Info("authorization token is: ", authorization)
+	klog.V(4).Info("verifying authorization token")
 	if authorization == "" {
 		return http.StatusUnauthorized, errors.New("token validation failure, token is empty")
 	}
