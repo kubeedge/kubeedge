@@ -34,6 +34,7 @@ import (
 	"github.com/kubeedge/kubeedge/cloud/pkg/cloudhub/common"
 	"github.com/kubeedge/kubeedge/cloud/pkg/cloudhub/common/model"
 	"github.com/kubeedge/kubeedge/cloud/pkg/common/messagelayer"
+	"github.com/kubeedge/kubeedge/cloud/pkg/common/modules"
 	deviceconst "github.com/kubeedge/kubeedge/cloud/pkg/devicecontroller/constants"
 	edgeconst "github.com/kubeedge/kubeedge/cloud/pkg/edgecontroller/constants"
 	"github.com/kubeedge/kubeedge/cloud/pkg/synccontroller"
@@ -54,6 +55,10 @@ const (
 
 // ErrWaitTimeout is returned when the condition exited without success.
 var ErrWaitTimeout = errors.New("timed out waiting for the condition")
+
+// errDeleteNotRecorded is returned when the edge acknowledged a delete, but the ObjectSync or
+// ClusterObjectSync of the object could not be deleted.
+var errDeleteNotRecorded = errors.New("acknowledged delete is not recorded")
 
 // NodeSession is an abstraction of a node connection lifecycle.
 type NodeSession struct {
@@ -327,6 +332,11 @@ func (ns *NodeSession) syncAckMessage() (bool, error) {
 		ns.nodeMessagePool.AckMessageQueue.Forget(key)
 		return false, nil
 
+	case errors.Is(err, errDeleteNotRecorded):
+		// the object is gone from the edge, but its record stays: send the delete again later
+		ns.nodeMessagePool.AckMessageQueue.AddRateLimited(key)
+		return false, err
+
 	case err == ErrWaitTimeout:
 		// if err is timeout err, we will add the message to queue again
 		ns.nodeMessagePool.AckMessageQueue.AddRateLimited(key)
@@ -355,8 +365,7 @@ func (ns *NodeSession) sendMessageWithRetry(copyMsg, msg *beehivemodel.Message) 
 	for {
 		select {
 		case <-ackChan:
-			ns.saveSuccessPoint(msg)
-			return nil
+			return ns.saveSuccessPoint(msg)
 
 		case <-ticker.C:
 			if retryCount == 4 {
@@ -374,11 +383,18 @@ func (ns *NodeSession) sendMessageWithRetry(copyMsg, msg *beehivemodel.Message) 
 	}
 }
 
-func (ns *NodeSession) saveSuccessPoint(msg *beehivemodel.Message) {
+// saveSuccessPoint records what the edge acknowledged. It fails only for a delete that must be
+// sent again; a failed update leaves the record behind, and the sync loop sends the object again.
+func (ns *NodeSession) saveSuccessPoint(msg *beehivemodel.Message) error {
 	switch {
 	case msg.GetGroup() == deviceconst.GroupTwin:
 		// TODO: save device info
-		return
+		return nil
+
+	case msg.GetGroup() == edgeconst.GroupResource && msg.GetOperation() == beehivemodel.DeleteOperation:
+		if err := ns.saveDeleteSuccess(msg); err != nil {
+			return err
+		}
 
 	case msg.GetGroup() == edgeconst.GroupResource:
 		resourceNamespace, _ := messagelayer.GetNamespace(*msg)
@@ -390,6 +406,17 @@ func (ns *NodeSession) saveSuccessPoint(msg *beehivemodel.Message) {
 	}
 
 	klog.V(4).Infof("saveSuccessPoint successfully for message: %s", msg.GetResource())
+	return nil
+}
+
+func (ns *NodeSession) saveDeleteSuccess(msg *beehivemodel.Message) error {
+	resourceNamespace, _ := messagelayer.GetNamespace(*msg)
+	resourceUID, err := common.GetMessageUID(*msg)
+	if err != nil {
+		klog.Errorf("failed to get message UID %v, err: %v", msg, err)
+		return nil
+	}
+	return ns.deleteSuccessPoint(resourceNamespace, synccontroller.BuildObjectSyncName(ns.nodeID, resourceUID), msg)
 }
 
 func (ns *NodeSession) saveNamespaceResourceSuccess(msg *beehivemodel.Message) {
@@ -404,11 +431,6 @@ func (ns *NodeSession) saveNamespaceResourceSuccess(msg *beehivemodel.Message) {
 	}
 
 	objectSyncName := synccontroller.BuildObjectSyncName(ns.nodeID, resourceUID)
-
-	if msg.GetOperation() == beehivemodel.DeleteOperation {
-		ns.deleteSuccessPoint(resourceNamespace, objectSyncName, msg)
-		return
-	}
 
 	objectSync, err := ns.reliableClient.
 		ReliablesyncsV1alpha1().
@@ -474,7 +496,6 @@ func (ns *NodeSession) saveNamespaceResourceSuccess(msg *beehivemodel.Message) {
 }
 
 func (ns *NodeSession) saveNonNamespaceResourceSuccess(msg *beehivemodel.Message) {
-	resourceNamespace, _ := messagelayer.GetNamespace(*msg)
 	resourceName, _ := messagelayer.GetResourceName(*msg)
 	resourceType, _ := messagelayer.GetResourceType(*msg)
 
@@ -485,11 +506,6 @@ func (ns *NodeSession) saveNonNamespaceResourceSuccess(msg *beehivemodel.Message
 	}
 
 	clusterObjectSyncName := synccontroller.BuildObjectSyncName(ns.nodeID, resourceUID)
-
-	if msg.GetOperation() == beehivemodel.DeleteOperation {
-		ns.deleteSuccessPoint(resourceNamespace, clusterObjectSyncName, msg)
-		return
-	}
 
 	clusterObjectSync, err := ns.reliableClient.
 		ReliablesyncsV1alpha1().ClusterObjectSyncs().
@@ -548,25 +564,51 @@ func (ns *NodeSession) saveNonNamespaceResourceSuccess(msg *beehivemodel.Message
 	}
 }
 
-func (ns *NodeSession) deleteSuccessPoint(resourceNamespace, objectSyncName string, msg *beehivemodel.Message) {
+// deleteSuccessPoint removes the record of an object that the edge deleted. While the record
+// stays, an update with the same resourceVersion is dropped, so a failure keeps the delete of
+// a policy object until the session ends.
+func (ns *NodeSession) deleteSuccessPoint(resourceNamespace, objectSyncName string, msg *beehivemodel.Message) error {
+	var err error
 	if resourceNamespace == models.NullNamespace {
-		err := ns.reliableClient.
+		err = ns.reliableClient.
 			ReliablesyncsV1alpha1().ClusterObjectSyncs().
 			Delete(context.Background(), objectSyncName, *metav1.NewDeleteOptions(0))
-		if err != nil && !apierrors.IsNotFound(err) {
-			klog.Errorf("Delete ClusterObjectSync %s error: %v", objectSyncName, err)
-		}
 	} else {
-		err := ns.reliableClient.
+		err = ns.reliableClient.
 			ReliablesyncsV1alpha1().
 			ObjectSyncs(resourceNamespace).
 			Delete(context.Background(), objectSyncName, *metav1.NewDeleteOptions(0))
-		if err != nil && !apierrors.IsNotFound(err) {
-			klog.Errorf("Delete ObjectSync %s/%s error: %v", resourceNamespace, objectSyncName, err)
+	}
+	if err != nil && !apierrors.IsNotFound(err) {
+		// Other sources do not add an object back at the same resourceVersion, and a pod delete
+		// sent again could remove a new pod with the same name.
+		if msg.GetSource() != modules.PolicyControllerModuleName {
+			klog.Errorf("failed to delete sync record %s/%s: %v", resourceNamespace, objectSyncName, err)
+			ns.removeAckedDelete(msg)
+			return nil
 		}
+		ns.keepAckedDelete(msg)
+		return fmt.Errorf("%w: %s/%s: %v", errDeleteNotRecorded, resourceNamespace, objectSyncName, err)
 	}
 
 	ns.removeAckedDelete(msg)
+	return nil
+}
+
+// keepAckedDelete makes the store hold what to send after the acknowledged delete msg could not
+// be recorded: an add-back that replaced it, or else msg itself again.
+func (ns *NodeSession) keepAckedDelete(msg *beehivemodel.Message) {
+	pool := ns.nodeMessagePool
+	pool.AckMessageLock.Lock()
+	defer pool.AckMessageLock.Unlock()
+
+	item, exist, err := pool.AckMessageStore.Get(msg)
+	if err == nil && exist && common.KeepAfterDeleteAck(item.(*beehivemodel.Message), msg) {
+		return
+	}
+	if err := pool.AckMessageStore.Add(msg); err != nil {
+		klog.Errorf("failed to keep message %s, err: %v", msg.GetID(), err)
+	}
 }
 
 // removeAckedDelete removes the acknowledged delete msg from the store. A message that replaced
