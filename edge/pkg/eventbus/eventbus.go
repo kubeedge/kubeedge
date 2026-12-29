@@ -179,7 +179,11 @@ func (eb *eventbus) pubCloudMsgToEdge() {
 				continue
 			}
 			topic := fmt.Sprintf("$hw/events/node/%s/authInfo/get/result", eventconfig.Config.NodeName)
-			payload, _ := json.Marshal(accessInfo.GetContent())
+			payload, err := json.Marshal(accessInfo.GetContent())
+			if err != nil {
+				klog.Errorf("failed to marshal authInfo result for topic %s: %v", topic, err)
+				continue
+			}
 			eb.publish(topic, payload)
 		default:
 			klog.Warningf("Action not found")
