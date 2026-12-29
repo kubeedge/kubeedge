@@ -19,7 +19,9 @@ limitations under the License.
 package util
 
 import (
+	"archive/tar"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -1360,4 +1362,36 @@ func TestCompressReturnsWriteError(t *testing.T) {
 			assert.True(t, os.IsNotExist(statErr), "incomplete archive should be removed")
 		})
 	}
+}
+
+// A symlinked source file must be archived with the target's content, not
+// dropped. Before the symlink was resolved, the header carried size 0 while
+// the body carried the target's bytes, so Compress failed with
+// "archive/tar: write too long" and removed the whole archive.
+func TestCompressFollowsSymlink(t *testing.T) {
+	testDir := t.TempDir()
+	target := filepath.Join(testDir, "target.txt")
+	content := []byte("symlinked content")
+	assert.NoError(t, os.WriteFile(target, content, 0644))
+
+	link := filepath.Join(testDir, "link.txt")
+	assert.NoError(t, os.Symlink(target, link))
+
+	tarPath := filepath.Join(t.TempDir(), "archive.tar")
+	err := Compress(tarPath, []string{link})
+	assert.NoError(t, err)
+
+	f, err := os.Open(tarPath)
+	assert.NoError(t, err)
+	defer f.Close()
+
+	tr := tar.NewReader(f)
+	hdr, err := tr.Next()
+	assert.NoError(t, err)
+	assert.Equal(t, int64(len(content)), hdr.Size)
+	assert.Equal(t, byte(tar.TypeReg), hdr.Typeflag)
+
+	got, err := io.ReadAll(tr)
+	assert.NoError(t, err)
+	assert.Equal(t, content, got)
 }
