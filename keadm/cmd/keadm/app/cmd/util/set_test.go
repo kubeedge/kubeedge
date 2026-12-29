@@ -86,6 +86,11 @@ func TestParseSetByEqual(t *testing.T) {
 			expectNames: []string{"name2", "name3"},
 			expectVals:  []string{"value2", "value3"},
 		},
+		{
+			set:         []string{"name1=dmFsdWU=", "name2=dmFsdQ==", "name3={a=b,c=d}"},
+			expectNames: []string{"name1", "name2", "name3"},
+			expectVals:  []string{"dmFsdWU=", "dmFsdQ==", "{a=b,c=d}"},
+		},
 	}
 	for _, tc := range testCases {
 		names, vals := parseSetByEqual(tc.set)
@@ -168,6 +173,11 @@ func TestParseValue(t *testing.T) {
 		{
 			s:            `{"key":"value"}`,
 			expectResult: map[string]string{"key": "value"},
+		},
+		// Test case 9: Array input with a colon in some items
+		{
+			s:            "{url=http://x,b=c}",
+			expectResult: []string{"url=http://x", "b=c"},
 		},
 	}
 
@@ -543,4 +553,39 @@ func TestSetEdgeCoreConfigWithMultiIntValue(t *testing.T) {
 	assert.Equal(t, int64(1000001), cfg.Modules.Edged.TailoredKubeletConfig.MaxOpenFiles)
 	assert.Equal(t, int(9061), cfg.Modules.ServiceBus.Port)
 	assert.Equal(t, uint8(1), cfg.Modules.EventBus.MqttQOS)
+}
+
+func TestParseSetPassword(t *testing.T) {
+	const (
+		field  = "modules.eventBus.mqttPassword="
+		hidden = "modules.eventBus.mqttPassword: a double quote or brace inside the value takes in the text after it"
+	)
+	cases := []struct {
+		name    string
+		set     string
+		want    string
+		wantErr string
+	}{
+		{"one equals sign", field + "czNjcjN0MTI=,modules.edgeHub.heartbeat=7", "czNjcjN0MTI=", ""},
+		{"two equals signs", field + "czNjcjN0MQ==,modules.edgeHub.heartbeat=7", "czNjcjN0MQ==", ""},
+		{"quoted field syntax", field + `"abc,def=ghi",modules.edgeHub.heartbeat=7`, "abc,def=ghi", ""},
+		{"unclosed quote in the last field", "modules.edgeHub.heartbeat=7," + field + `a"b`, `a"b`, ""},
+		{"unclosed brace in the last field", "modules.edgeHub.heartbeat=7," + field + `{ab`, `{ab`, ""},
+		{"unclosed quote", field + `s3cr3t"b,modules.edgeHub.heartbeat=7`, "", hidden},
+		{"quotes in two fields", field + `s3cr3t"b,modules.eventBus.mqttUsername=c"d`, "", hidden},
+		{"unclosed brace", field + `s3cr3t{b,modules.edgeHub.heartbeat=7`, "", hidden},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := v1alpha2.NewDefaultEdgeCoreConfig()
+			err := ParseSet(cfg, c.set)
+			if c.wantErr != "" {
+				assert.EqualError(t, err, c.wantErr)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, c.want, cfg.Modules.EventBus.MqttPassword)
+			assert.EqualValues(t, 7, cfg.Modules.EdgeHub.Heartbeat)
+		})
+	}
 }

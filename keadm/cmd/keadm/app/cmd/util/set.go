@@ -24,6 +24,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/kubeedge/kubeedge/pkg/util/keadmset"
 )
 
 // ParseSetByCommma splits a set line according to the comma.
@@ -62,19 +64,19 @@ func parseSetByComma(set string) []string {
 	return vals
 }
 
-// ParseSetByEqual splits a set line according to the equal.
+// ParseSetByEqual splits a set line according to the first equal: a value can have more.
 //
 // A set line is of the form ["name1=value1","name2=value2"]
 func parseSetByEqual(set []string) ([]string, []string) {
 	var names []string
 	var vals []string
 	for _, s := range set {
-		parts := strings.Split(s, "=")
-		if len(parts) != 2 {
+		name, val, found := strings.Cut(s, "=")
+		if !found {
 			continue
 		}
-		names = append(names, parts[0])
-		vals = append(vals, parts[1])
+		names = append(names, name)
+		vals = append(vals, val)
 	}
 	return names, vals
 }
@@ -93,7 +95,7 @@ func parseSetValue(vals []string) []interface{} {
 // The representation of {value} will be interpreted by array.
 func parseValue(s string) interface{} {
 	if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
-		if strings.Contains(s, ":") {
+		if isMap(s) {
 			return parseMap(s)
 		}
 		return parseArray(s)
@@ -109,6 +111,16 @@ func parseValue(s string) interface{} {
 		return boolvalue
 	}
 	return trimStringVal(s)
+}
+
+// isMap returns whether every item in the braces has a colon.
+func isMap(s string) bool {
+	for _, item := range strings.Split(s[1:len(s)-1], ",") {
+		if !strings.Contains(item, ":") {
+			return false
+		}
+	}
+	return true
 }
 
 // ParseMap parses the value of map.
@@ -546,6 +558,12 @@ func parseTag(cfg interface{}, name string) string {
 func ParseSet(cfg interface{}, set string) error {
 	sets := parseSetByComma(set)
 	names, vals := parseSetByEqual(sets)
+	for i, val := range vals {
+		if keadmset.MayHideField(val) {
+			// Without the value: it can be a password.
+			return fmt.Errorf("%s: a double quote or brace inside the value takes in the text after it", names[i])
+		}
+	}
 	parseVals := parseSetValue(vals)
 	for i, name := range names {
 		status := getNameFormStatus(name)

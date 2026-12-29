@@ -19,10 +19,12 @@ package actions
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/go-logr/logr"
 	klog "k8s.io/klog/v2"
@@ -33,6 +35,7 @@ import (
 	"github.com/kubeedge/kubeedge/pkg/nodetask/actionflow"
 	taskmsg "github.com/kubeedge/kubeedge/pkg/nodetask/message"
 	"github.com/kubeedge/kubeedge/pkg/util/execs"
+	"github.com/kubeedge/kubeedge/pkg/util/keadmset"
 )
 
 func newConfigUpdateJobRunner() *ActionRunner {
@@ -71,7 +74,81 @@ func (h *configUpdateJobActionHandler) checkItems(
 	specser SpecSerializer,
 ) ActionResponse {
 	resp := new(configUpdateJobActionResponse)
+	spec, ok := specser.GetSpec().(*operationsv1alpha2.ConfigUpdateJobSpec)
+	if !ok {
+		resp.err = fmt.Errorf("failed to conv spec to ConfigUpdateJobSpec, actual type %T", specser.GetSpec())
+		return resp
+	}
+	if len(spec.UpdateFields) == 0 {
+		resp.err = errors.New("no fields to update")
+		return resp
+	}
+	resp.err = checkUpdateFields(spec.UpdateFields)
 	return resp
+}
+
+// checkUpdateFields refuses the fields that keadm --set would not split as they are written,
+// and so skip or change without an error. Its errors leave out the values: they can be passwords.
+func checkUpdateFields(fields map[string]string) error {
+	var hasEqual bool
+	for key, value := range fields {
+		if strings.ContainsAny(key, `=,"{}`) {
+			return errors.New("a field name has an equals sign, comma, double quote or brace")
+		}
+		unclosed, err := scanSetValue(value)
+		equal := strings.Contains(value, "=")
+		switch {
+		case err != nil:
+			return fmt.Errorf("the value of %s has %w", key, err)
+		case keadmset.MayHideField(value):
+			return fmt.Errorf("the value of %s has a comma and an equals sign after a double quote or brace inside it", key)
+		case unclosed && len(fields) > 1:
+			return fmt.Errorf("the value of %s has an unclosed double quote or brace: "+
+				"close it, or update this field in a job of its own", key)
+		}
+		hasEqual = hasEqual || equal
+	}
+	if hasEqual {
+		return checkKeadmTakesEqualsSign()
+	}
+	return nil
+}
+
+// checkKeadmTakesEqualsSign returns an error if keadm is one that skips a value with an
+// equals sign and still succeeds. It can be older or newer than this edgecore.
+func checkKeadmTakesEqualsSign() error {
+	out, err := exec.Command("keadm", "config-update", "--help").Output()
+	if err != nil {
+		return fmt.Errorf("failed to get the help of keadm config-update, err: %w", err)
+	}
+	if !strings.Contains(string(out), keadmset.EqualsSignHelp) {
+		return errors.New("a value has an equals sign, which needs a newer keadm on the node")
+	}
+	return nil
+}
+
+// scanSetValue follows parseSetByComma of keadm. It returns an error for a comma, where
+// keadm would split the value, and for a space, which keadm would drop; spaces around the
+// value do not count. If the value is unclosed, keadm would take in the field after it.
+func scanSetValue(value string) (unclosed bool, err error) {
+	var inQuotes, inBraces bool
+	for _, char := range strings.TrimSpace(value) {
+		switch {
+		case char == '"':
+			inQuotes = !inQuotes
+		case inQuotes:
+		case char == '{':
+			inBraces = true
+		case char == '}':
+			inBraces = false
+		case inBraces:
+		case char == ',':
+			return false, errors.New("a comma outside double quotes and braces")
+		case unicode.IsSpace(char):
+			return false, errors.New("a space outside double quotes and braces")
+		}
+	}
+	return inQuotes || inBraces, nil
 }
 
 func (h *configUpdateJobActionHandler) backup(
