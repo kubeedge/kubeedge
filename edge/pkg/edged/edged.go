@@ -265,6 +265,9 @@ func newEdged(enable bool, nodeName, namespace string) (*edged, error) {
 
 	// source of all configuration
 	kubeletDeps.PodConfig = config.NewPodConfig(config.PodConfigNotificationIncremental, kubeletDeps.Recorder, kubeletDeps.PodStartupLatencyTracker)
+	// Before the kubelet starts: until then its static pods would count as all there are,
+	// and it could unmount the volumes of the others.
+	kubeletDeps.PodConfig.Channel(beehiveContext.GetContext(), kubelettypes.ApiserverSource)
 
 	ed = &edged{
 		enable:         true,
@@ -322,14 +325,12 @@ func (e *edged) syncPod(podCfg *config.PodConfig) {
 					klog.Errorf("handle podList failed: %v", err)
 					continue
 				}
-				podCfg.SetInitPodReady(true)
 			} else if op == model.ResponseOperation && resID == "" && result.GetSource() == metamanager.CloudControllerModel {
 				err := e.handlePodListFromEdgeController(content, rawUpdateChan)
 				if err != nil {
 					klog.Errorf("handle podList failed: %v", err)
 					continue
 				}
-				podCfg.SetInitPodReady(true)
 			} else if op == model.UnholdUpgradeOperation {
 				key := fmt.Sprintf("%s/%s", ns, resID)
 				if updates, exists := e.heldPodUpdates[key]; exists {
