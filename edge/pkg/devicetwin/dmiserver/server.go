@@ -205,9 +205,16 @@ func CreateMessageTwinUpdate(twin *pb.Twin) ([]byte, error) {
 
 	updateMsg.BaseMessage.Timestamp = getTimestamp()
 	updateMsg.Twin = map[string]*types.MsgTwin{}
-	updateMsg.Twin[twin.PropertyName] = &types.MsgTwin{}
-	updateMsg.Twin[twin.PropertyName].Expected = &types.TwinValue{Value: &twin.ObservedDesired.Value}
-	updateMsg.Twin[twin.PropertyName].Actual = &types.TwinValue{Value: &twin.Reported.Value}
+	msgTwin := &types.MsgTwin{}
+	// observedDesired and reported are optional in the DMI API, so a mapper
+	// may leave either of them out. Only set the values it actually sent.
+	if twin.GetObservedDesired() != nil {
+		msgTwin.Expected = &types.TwinValue{Value: &twin.ObservedDesired.Value}
+	}
+	if twin.GetReported() != nil {
+		msgTwin.Actual = &types.TwinValue{Value: &twin.Reported.Value}
+	}
+	updateMsg.Twin[twin.PropertyName] = msgTwin
 
 	msg, err := json.Marshal(updateMsg)
 	return msg, err
