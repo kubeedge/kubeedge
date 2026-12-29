@@ -26,6 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 
 	"github.com/kubeedge/kubeedge/cloud/pkg/controllermanager/nodegroup"
 )
@@ -115,5 +116,55 @@ func TestNodeSelectorOverriderApplyOverrides(t *testing.T) {
 			assert.Equal(t, deployment.Spec.Template.Labels, got.Spec.Template.Labels)
 			assert.Equal(t, deployment.Spec.Template.Spec.Containers, got.Spec.Template.Spec.Containers)
 		})
+	}
+}
+
+func TestNodeSelectorOverriderPreservesNodeAffinity(t *testing.T) {
+	gpu := corev1.NodeSelectorRequirement{Key: "accelerator", Operator: corev1.NodeSelectorOpIn, Values: []string{"gpu"}}
+	pinned := corev1.NodeSelectorRequirement{Key: "metadata.name", Operator: corev1.NodeSelectorOpIn, Values: []string{"edge-1"}}
+	preferred := []corev1.PreferredSchedulingTerm{{
+		Weight:     10,
+		Preference: corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{gpu}},
+	}}
+	deployment := &appsv1.Deployment{TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: DeploymentKind}}
+	deployment.Spec.Template.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+			NodeSelectorTerms: []corev1.NodeSelectorTerm{
+				{MatchExpressions: []corev1.NodeSelectorRequirement{gpu}},
+				{MatchFields: []corev1.NodeSelectorRequirement{pinned}},
+				{}, // An empty term must still match no nodes.
+			},
+		},
+		PreferredDuringSchedulingIgnoredDuringExecution: preferred,
+	}}
+	raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(deployment)
+	require.NoError(t, err)
+	obj := &unstructured.Unstructured{Object: raw}
+	err = (&NodeSelectorOverrider{}).ApplyOverrides(obj, OverriderInfo{
+		TargetNodeLabelSelector: metav1.LabelSelector{MatchLabels: map[string]string{"site": "east"}},
+	})
+	require.NoError(t, err)
+	got, err := ConvertToDeployment(obj)
+	require.NoError(t, err)
+	spec := got.Spec.Template.Spec
+	assert.Equal(t, preferred, spec.Affinity.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution)
+
+	required := nodeaffinity.GetRequiredNodeAffinity(&corev1.Pod{Spec: spec})
+	for _, tt := range []struct {
+		name, site, accelerator string
+		want                    bool
+	}{
+		{"edge-1", "east", "cpu", true},
+		{"edge-2", "east", "gpu", true},
+		{"edge-3", "east", "cpu", false},
+		{"edge-1", "west", "cpu", false},
+		{"edge-2", "west", "gpu", false},
+	} {
+		matches, err := required.Match(&corev1.Node{ObjectMeta: metav1.ObjectMeta{
+			Name:   tt.name,
+			Labels: map[string]string{"site": tt.site, "accelerator": tt.accelerator},
+		}})
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, matches, "node %s in %s", tt.name, tt.site)
 	}
 }

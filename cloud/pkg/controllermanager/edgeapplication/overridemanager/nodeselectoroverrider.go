@@ -49,7 +49,25 @@ func (o *NodeSelectorOverrider) ApplyOverrides(rawObj *unstructured.Unstructured
 			if deploymentObj.Spec.Template.Spec.Affinity == nil {
 				deploymentObj.Spec.Template.Spec.Affinity = &corev1.Affinity{}
 			}
-			deploymentObj.Spec.Template.Spec.Affinity.NodeAffinity = nodeAffinity
+			affinity := deploymentObj.Spec.Template.Spec.Affinity
+			if affinity.NodeAffinity == nil {
+				affinity.NodeAffinity = &corev1.NodeAffinity{}
+			}
+			required := affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution
+			target := nodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution
+			if required == nil {
+				affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution = target
+			} else {
+				// Terms are ORed, so each alternative must also match the target.
+				// An empty term matches no nodes and must stay empty.
+				for i := range required.NodeSelectorTerms {
+					term := &required.NodeSelectorTerms[i]
+					if len(term.MatchExpressions) == 0 && len(term.MatchFields) == 0 {
+						continue
+					}
+					term.MatchExpressions = append(term.MatchExpressions, target.NodeSelectorTerms[0].MatchExpressions...)
+				}
+			}
 		}
 		unstructuredObj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(deploymentObj)
 		if err != nil {
