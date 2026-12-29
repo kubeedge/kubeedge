@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -175,6 +176,10 @@ func (s *statusManager) startToWatch(ctx context.Context, gvk schema.GroupVersio
 			Overrider:           &overridemanager.NameOverrider{},
 			ReoncileTriggerChan: s.reconcileTrigger,
 		},
+		// A status controller stopped by watchControllersGC is created again
+		// with the same name when its kind is used again, and controller-runtime
+		// never releases the name of a stopped controller.
+		SkipNameValidation: ptr.To(true),
 	})
 	if err != nil {
 		klog.Errorf("failed to get new unmanaged controller for gvk %s, %v", gvk, err)
