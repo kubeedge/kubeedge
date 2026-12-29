@@ -52,7 +52,7 @@ func TestNodeUpgradeJobPreRun(t *testing.T) {
 	patches := gomonkey.NewPatches()
 	defer patches.Reset()
 
-	patches.ApplyMethodFunc(reflect.TypeOf((*dbclient.Upgrade)(nil)), "Save",
+	patches.ApplyMethodFunc(reflect.TypeOf((*dbclient.Upgrade)(nil)), "SaveStarted",
 		func(jobname, nodename string, spec *operationsv1alpha2.NodeUpgradeJobSpec) error {
 			saveUpgradeSpecCalled = true
 			return nil
@@ -173,9 +173,19 @@ func TestNodeUpgradeJobWaitingConfirmation(t *testing.T) {
 	h := nodeUpgradeJobActionHandler{
 		logger: klog.Background(),
 	}
+	var saveErr error
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+	patches.ApplyMethodFunc(reflect.TypeOf((*dbclient.Upgrade)(nil)), "Save",
+		func(string, string, *operationsv1alpha2.NodeUpgradeJobSpec) error { return saveErr })
+
 	resp := h.waitingConfirmation(ctx, "", "", specser)
 	assert.NoError(t, resp.Error())
 	assert.True(t, resp.NeedInterrupt())
+
+	saveErr = errors.New("test error")
+	resp = h.waitingConfirmation(ctx, "", "", specser)
+	assert.EqualError(t, resp.Error(), "test error")
 }
 
 func TestNodeUpgradeJobBackup(t *testing.T) {
@@ -411,6 +421,74 @@ func TestNodeUpgradeJobReportActionStatus(t *testing.T) {
 				h.reportActionStatus(jobName, nodeName, c.action, c.resp)
 			})
 			assert.True(t, reported)
+		})
+	}
+}
+
+// confirm-upgrade starts the upgrade of a waiting record, so there must be none until the check of
+// the new job has passed. The record of a started upgrade stays for the report of its result.
+func TestNodeUpgradeJobRecordNeedsCheck(t *testing.T) {
+	type upgradeRecord struct {
+		job     string
+		started bool
+	}
+	var (
+		none       = upgradeRecord{}
+		oldWaiting = upgradeRecord{job: "old"}
+		oldStarted = upgradeRecord{job: "old", started: true}
+		newWaiting = upgradeRecord{job: "new"}
+		checkErr   = errors.New("test error")
+	)
+	for _, c := range []struct {
+		name        string
+		old         upgradeRecord
+		checkErr    error
+		duringCheck upgradeRecord
+		after       upgradeRecord
+	}{
+		{"old job waits, check passes", oldWaiting, nil, none, newWaiting},
+		{"old job waits, check fails", oldWaiting, checkErr, none, none},
+		{"old job started, check passes", oldStarted, nil, oldStarted, newWaiting},
+		{"old job started, check fails", oldStarted, checkErr, oldStarted, oldStarted},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var duringCheck upgradeRecord
+			var v1alpha1Deleted bool
+			record := c.old
+			patches := gomonkey.NewPatches()
+			defer patches.Reset()
+			patches.ApplyFunc(options.GetEdgeCoreConfig, func() *cfgv1alpha2.EdgeCoreConfig {
+				return &cfgv1alpha2.EdgeCoreConfig{DataBase: &cfgv1alpha2.DataBase{}}
+			})
+			dao := reflect.TypeOf((*dbclient.Upgrade)(nil))
+			patches.ApplyMethodFunc(dao, "Save",
+				func(jobname, _ string, _ *operationsv1alpha2.NodeUpgradeJobSpec) error {
+					record = upgradeRecord{job: jobname}
+					return nil
+				})
+			patches.ApplyMethodFunc(dao, "DeleteWaiting", func() error {
+				if !record.started {
+					record = none
+				}
+				return nil
+			})
+			patches.ApplyMethodFunc(reflect.TypeOf((*dbclient.UpgradeV1alpha1)(nil)), "Delete", func() error {
+				v1alpha1Deleted = true
+				return nil
+			})
+			patches.ApplyFunc(message.ReportNodeTaskStatus, func(taskmsg.Resource, taskmsg.UpstreamMessage) {})
+
+			r := newNodeUpgradeJobRunner()
+			check := string(operationsv1alpha2.NodeUpgradeJobActionCheck)
+			r.addAction(check, func(context.Context, string, string, SpecSerializer) ActionResponse {
+				duringCheck = record
+				return &nodeUpgradeJobActionResponse{baseActionResponse: baseActionResponse{err: c.checkErr}}
+			})
+			r.RunAction(context.Background(), "new", "node", check, []byte(`{"requireConfirmation":true}`))
+
+			assert.True(t, v1alpha1Deleted)
+			assert.Equal(t, c.duringCheck, duringCheck)
+			assert.Equal(t, c.after, record)
 		})
 	}
 }

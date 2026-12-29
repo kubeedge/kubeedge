@@ -52,7 +52,7 @@ func TestConfirmUpgrade(t *testing.T) {
 		patches := gomonkey.NewPatches()
 		defer patches.Reset()
 
-		patches.ApplyMethodFunc(reflect.TypeOf((*dbclient.Upgrade)(nil)), "Get",
+		patches.ApplyMethodFunc(reflect.TypeOf((*dbclient.Upgrade)(nil)), "Start",
 			func() (string, string, *operationsv1alpha2.NodeUpgradeJobSpec, error) {
 				return "", "", nil, errors.New("get upgrade spec failed")
 			})
@@ -69,7 +69,7 @@ func TestConfirmUpgrade(t *testing.T) {
 		patches := gomonkey.NewPatches()
 		defer patches.Reset()
 
-		patches.ApplyMethodFunc(reflect.TypeOf((*dbclient.Upgrade)(nil)), "Get",
+		patches.ApplyMethodFunc(reflect.TypeOf((*dbclient.Upgrade)(nil)), "Start",
 			func() (string, string, *operationsv1alpha2.NodeUpgradeJobSpec, error) {
 				return jobName, nodeName, &operationsv1alpha2.NodeUpgradeJobSpec{}, nil
 			})
@@ -90,9 +90,9 @@ func TestConfirmUpgrade(t *testing.T) {
 		patches := gomonkey.NewPatches()
 		defer patches.Reset()
 
-		patches.ApplyMethodFunc(reflect.TypeOf((*dbclient.Upgrade)(nil)), "Get",
+		patches.ApplyMethodFunc(reflect.TypeOf((*dbclient.Upgrade)(nil)), "Start",
 			func() (string, string, *operationsv1alpha2.NodeUpgradeJobSpec, error) {
-				return jobName, nodeName, nil, nil
+				return "", "", nil, nil
 			})
 		patches.ApplyMethodFunc(reflect.TypeOf((*dbclient.UpgradeV1alpha1)(nil)), "Get",
 			func() (*types.NodeTaskRequest, error) {
@@ -110,9 +110,9 @@ func TestConfirmUpgrade(t *testing.T) {
 		patches := gomonkey.NewPatches()
 		defer patches.Reset()
 
-		patches.ApplyMethodFunc(reflect.TypeOf((*dbclient.Upgrade)(nil)), "Get",
+		patches.ApplyMethodFunc(reflect.TypeOf((*dbclient.Upgrade)(nil)), "Start",
 			func() (string, string, *operationsv1alpha2.NodeUpgradeJobSpec, error) {
-				return jobName, nodeName, nil, nil
+				return "", "", nil, nil
 			})
 		patches.ApplyMethodFunc(reflect.TypeOf((*dbclient.UpgradeV1alpha1)(nil)), "Get",
 			func() (*types.NodeTaskRequest, error) {
@@ -131,9 +131,9 @@ func TestConfirmUpgrade(t *testing.T) {
 		patches := gomonkey.NewPatches()
 		defer patches.Reset()
 
-		patches.ApplyMethodFunc(reflect.TypeOf((*dbclient.Upgrade)(nil)), "Get",
+		patches.ApplyMethodFunc(reflect.TypeOf((*dbclient.Upgrade)(nil)), "Start",
 			func() (string, string, *operationsv1alpha2.NodeUpgradeJobSpec, error) {
-				return jobName, nodeName, nil, nil
+				return "", "", nil, nil
 			})
 		patches.ApplyMethodFunc(reflect.TypeOf((*dbclient.UpgradeV1alpha1)(nil)), "Get",
 			func() (*types.NodeTaskRequest, error) {

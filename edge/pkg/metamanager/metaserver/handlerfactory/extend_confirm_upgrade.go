@@ -40,8 +40,7 @@ func (f *Factory) ConfirmUpgrade() http.Handler {
 		logger := klog.FromContext(ctx).WithName("confirmUpgrade")
 		logger.V(1).Info("start to confirm upgrade")
 
-		upgradeDao := dbclient.NewUpgrade()
-		jobname, nodename, spec, err := upgradeDao.Get()
+		jobname, nodename, spec, err := dbclient.NewUpgrade().Start()
 		if err != nil {
 			http.Error(w, fmt.Sprintf("failed to get upgrade spec, err: %v", err),
 				http.StatusInternalServerError)
