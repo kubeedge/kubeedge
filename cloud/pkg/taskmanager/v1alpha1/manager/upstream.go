@@ -69,6 +69,10 @@ func (uc *UpstreamController) updateTaskStatus() {
 			// get nodeID and upgradeID from Upgrade msg:
 			nodeID := util.GetNodeName(msg.GetResource())
 			taskID := util.GetTaskID(msg.GetResource())
+			if nodeID == "" || taskID == "" {
+				klog.Errorf("invalid task resource %q, expected <task type>/<task ID>/node/<node name>", msg.GetResource())
+				continue
+			}
 
 			data, err := msg.GetContentData()
 			if err != nil {

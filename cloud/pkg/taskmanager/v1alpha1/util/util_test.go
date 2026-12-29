@@ -166,6 +166,16 @@ func TestGetNodeName(t *testing.T) {
 			resource: "///",
 			expected: "",
 		},
+		{
+			name:     "Resource string without node segments",
+			resource: "upgrade/taskId",
+			expected: "",
+		},
+		{
+			name:     "Resource string with a single segment",
+			resource: "upgrade",
+			expected: "",
+		},
 	}
 
 	for _, test := range tests {
@@ -202,6 +212,11 @@ func TestGetTaskID(t *testing.T) {
 		{
 			name:     "Invalid resource",
 			resource: "///",
+			expected: "",
+		},
+		{
+			name:     "Resource string with a single segment",
+			resource: "upgrade",
 			expected: "",
 		},
 	}

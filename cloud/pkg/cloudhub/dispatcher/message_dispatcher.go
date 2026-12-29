@@ -189,6 +189,11 @@ func (md *messageDispatcher) DispatchUpstream(message *beehivemodel.Message, inf
 	case message.GetOperation() == taskutil.TaskPrePull ||
 		message.GetOperation() == taskutil.TaskUpgrade ||
 		message.GetOperation() == taskmsg.OperationUpdateNodeActionStatus:
+		if !isTaskStatusOfNode(message, info.NodeID) {
+			klog.Errorf("node %s sent task status for resource %q of another node, dropping it",
+				info.NodeID, message.GetResource())
+			return
+		}
 		beehivecontext.SendToGroup(modules.TaskManagerModuleGroup, *message)
 
 	case message.GetResource() == beehivemodel.ResourceTypeK8sCA:
@@ -518,6 +523,20 @@ func (md *messageDispatcher) GetNodeMessagePool(nodeID string) *common.NodeMessa
 
 func (md *messageDispatcher) AddNodeMessagePool(nodeID string, pool *common.NodeMessagePool) {
 	md.NodeMessagePools.Store(nodeID, pool)
+}
+
+// isTaskStatusOfNode reports whether a task status message sent by nodeID is about
+// nodeID. The v1alpha1 task manager takes the node from the message resource,
+// "<task type>/<task ID>/node/<node name>", so without this check a node could report
+// the status of another node's task. v1alpha2 messages use their own resource format
+// and are not checked here.
+func isTaskStatusOfNode(message *beehivemodel.Message, nodeID string) bool {
+	switch message.GetOperation() {
+	case taskutil.TaskPrePull, taskutil.TaskUpgrade:
+		return taskutil.GetNodeName(message.GetResource()) == nodeID
+	default:
+		return true
+	}
 }
 
 func (md *messageDispatcher) DeleteNodeMessagePool(nodeID string, pool *common.NodeMessagePool) {
