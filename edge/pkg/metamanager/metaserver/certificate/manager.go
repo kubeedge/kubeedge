@@ -152,7 +152,7 @@ func (scm *ServerCertificateManager) getKubeAPIServerCA() error {
 	}
 
 	content, err := resp.GetContentData()
-	if err != nil || content == nil {
+	if err != nil || len(content) == 0 {
 		return fmt.Errorf("parse message %s failed, err: %v", msg.GetResource(), err)
 	}
 
