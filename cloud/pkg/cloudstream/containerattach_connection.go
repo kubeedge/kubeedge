@@ -39,6 +39,7 @@ type ContainerAttachConnection struct {
 	session      *Session
 	edgePeerStop chan struct{}
 	closeChan    chan bool
+	connectionWriteLock
 }
 
 func (ah *ContainerAttachConnection) String() string {
@@ -46,7 +47,9 @@ func (ah *ContainerAttachConnection) String() string {
 }
 
 func (ah *ContainerAttachConnection) WriteToAPIServer(p []byte) (n int, err error) {
-	return ah.Conn.Write(p)
+	return ah.write(func() (int, error) {
+		return ah.Conn.Write(p)
+	})
 }
 
 func (ah *ContainerAttachConnection) SetMessageID(id uint64) {
@@ -99,6 +102,7 @@ func (ah *ContainerAttachConnection) Serve() error {
 		close(ah.closeChan)
 		// Unblock any stuck write to the client; removing this connection waits for it.
 		ah.Conn.Close()
+		ah.closeWrite()
 		klog.V(6).Infof("%s stop successfully", ah.String())
 	}()
 

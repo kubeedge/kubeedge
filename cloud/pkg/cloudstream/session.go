@@ -50,12 +50,23 @@ func (s *Session) WriteMessageToTunnel(m *stream.Message) error {
 
 func (s *Session) Close() {
 	s.apiConnlock.Lock()
-	defer s.apiConnlock.Unlock()
+	if s.tunnelClosed {
+		s.apiConnlock.Unlock()
+		return
+	}
+	s.tunnelClosed = true
+	conns := make([]APIServerConnection, 0, len(s.apiServerConn))
 	for _, c := range s.apiServerConn {
+		conns = append(conns, c)
+	}
+	s.apiConnlock.Unlock()
+
+	// Close the tunnel before notifying connections so blocked tunnel writes unblock
+	// without deadlocking against SetEdgePeerDone or DeleteAPIServerConnection.
+	s.tunnel.Close()
+	for _, c := range conns {
 		c.SetEdgePeerDone()
 	}
-	s.tunnel.Close()
-	s.tunnelClosed = true
 }
 
 // Serve read tunnel message ,and write to specific apiserver connection
@@ -87,8 +98,8 @@ func (s *Session) Serve() {
 
 func (s *Session) ProxyTunnelMessageToApiserver(message *stream.Message) error {
 	s.apiConnlock.RLock()
-	defer s.apiConnlock.RUnlock()
 	kubeCon, ok := s.apiServerConn[message.ConnectID]
+	s.apiConnlock.RUnlock()
 	if !ok {
 		return fmt.Errorf("can not find apiServer connection id %v in %v",
 			message.ConnectID, s.String())
@@ -136,5 +147,10 @@ func (s *Session) DeleteAPIServerConnection(con APIServerConnection) {
 	// but will increase the lock holding time,
 	// so the lock needs to be released in advance.
 	s.apiConnlock.Unlock()
+	// Wait for any in-flight WriteToAPIServer to finish and block post-lookup writes
+	// before an HTTP handler returns and invalidates its ResponseWriter.
+	if wc, ok := con.(interface{ closeWrite() }); ok {
+		wc.closeWrite()
+	}
 	klog.Infof("Delete a apiserver connection %s from %s", con.String(), s.String())
 }

@@ -39,6 +39,7 @@ type ContainerLogsConnection struct {
 	session      *Session
 	edgePeerStop chan struct{}
 	closeChan    chan bool
+	connectionWriteLock
 }
 
 func (l *ContainerLogsConnection) String() string {
@@ -46,7 +47,9 @@ func (l *ContainerLogsConnection) String() string {
 }
 
 func (l *ContainerLogsConnection) WriteToAPIServer(p []byte) (n int, err error) {
-	return l.flush.Write(p)
+	return l.write(func() (int, error) {
+		return l.flush.Write(p)
+	})
 }
 
 func (l *ContainerLogsConnection) SetMessageID(id uint64) {
@@ -96,6 +99,7 @@ func (l *ContainerLogsConnection) SendConnection() (stream.EdgedConnection, erro
 func (l *ContainerLogsConnection) Serve() error {
 	defer func() {
 		close(l.closeChan)
+		l.closeWrite()
 		klog.Infof("%s end successful", l.String())
 	}()
 
