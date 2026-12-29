@@ -159,14 +159,18 @@ func (c *CommonResourceEventHandler) objToEvent(t watch.EventType, obj interface
 }
 
 func (c *CommonResourceEventHandler) AddListener(s *SelectorListener) error {
+	// Register the listener before listing, so that events dispatched while
+	// the initial objects are being sent also reach it. Duplicate or older
+	// versions are dropped by cloudhub, which compares resource versions.
+	c.listenerManager.AddListener(s)
+
 	// filter s.selector.field when sendAllObjects
 	ret, err := c.informer.Lister.List(s.selector.Label)
 	if err != nil {
+		c.listenerManager.DeleteListener(s)
 		return fmt.Errorf("Failed to list: %v", err)
 	}
 	s.sendAllObjects(ret, c)
-
-	c.listenerManager.AddListener(s)
 
 	return nil
 }
