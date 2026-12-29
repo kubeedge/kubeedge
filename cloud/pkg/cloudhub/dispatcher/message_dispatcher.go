@@ -445,16 +445,39 @@ func GetNodeID(msg *beehivemodel.Message) (string, error) {
 	return "", fmt.Errorf("no nodeID in Message.Router.Resource: %s", resource)
 }
 
+// resourceTypeIs reports whether a resource of the form node/{node}/{namespace}/{type}[/{name}]
+// has the given type. The type is compared as a whole segment, so a node, namespace or object
+// whose name contains the type (a pod named podlist-exporter, say) does not match.
+func resourceTypeIs(resource, resourceType string) bool {
+	tokens := strings.Split(resource, commonconst.ResourceSep)
+	return len(tokens) > messagelayer.ResourceResourceTypeIndex &&
+		tokens[messagelayer.ResourceResourceTypeIndex] == resourceType
+}
+
+// isMembershipResource reports whether a resource is a device membership resource,
+// node/{node}/membership or node/{node}/membership/detail. A namespace or object named
+// membership is not one.
+func isMembershipResource(resource string) bool {
+	tokens := strings.Split(resource, commonconst.ResourceSep)
+	switch len(tokens) {
+	case 3:
+		return tokens[2] == model.ResMember
+	case 4:
+		return tokens[2] == model.ResMember && tokens[3] == "detail"
+	}
+	return false
+}
+
 func noAckRequired(msg *beehivemodel.Message) bool {
 	msgResource := msg.GetResource()
 	switch {
-	case strings.Contains(msgResource, beehivemodel.ResourceTypePodlist):
+	case resourceTypeIs(msgResource, beehivemodel.ResourceTypePodlist):
 		return true
-	case strings.Contains(msgResource, "membership"):
+	case isMembershipResource(msgResource):
 		return true
 	case strings.Contains(msgResource, "twin/cloud_updated"):
 		return true
-	case strings.Contains(msgResource, beehivemodel.ResourceTypeServiceAccountToken):
+	case resourceTypeIs(msgResource, beehivemodel.ResourceTypeServiceAccountToken):
 		return true
 	case strings.Contains(msgResource, beehivemodel.ResourceTypeK8sCA):
 		return true

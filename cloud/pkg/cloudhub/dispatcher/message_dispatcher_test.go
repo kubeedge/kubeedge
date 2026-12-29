@@ -97,6 +97,36 @@ func TestNoAckRequired(t *testing.T) {
 			message: beehivemodel.NewMessage("").SetResourceOperation("node/edge-node/default/pod/test-pod", "update").SetRoute("edgecontroller", "resource"),
 			want:    false,
 		},
+		{
+			name:    "device membership message",
+			message: beehivemodel.NewMessage("").SetResourceOperation("node/edge-node/membership", "updated"),
+			want:    true,
+		},
+		{
+			name:    "pod whose name contains membership",
+			message: beehivemodel.NewMessage("").SetResourceOperation("node/edge-node/default/pod/membership-api", "update").SetRoute("edgecontroller", "resource"),
+			want:    false,
+		},
+		{
+			name:    "secret in a namespace named membership",
+			message: beehivemodel.NewMessage("").SetResourceOperation("node/edge-node/membership/secret/db-password", "update").SetRoute("edgecontroller", "resource"),
+			want:    false,
+		},
+		{
+			name:    "pod on a node whose name contains membership",
+			message: beehivemodel.NewMessage("").SetResourceOperation("node/membership-gw/default/pod/nginx", "update").SetRoute("edgecontroller", "resource"),
+			want:    false,
+		},
+		{
+			name:    "pod whose name contains podlist",
+			message: beehivemodel.NewMessage("").SetResourceOperation("node/edge-node/default/pod/podlist-exporter", "update").SetRoute("edgecontroller", "resource"),
+			want:    false,
+		},
+		{
+			name:    "configmap whose name contains serviceaccounttoken",
+			message: beehivemodel.NewMessage("").SetResourceOperation("node/edge-node/default/configmap/serviceaccounttoken-cfg", "update").SetRoute("edgecontroller", "resource"),
+			want:    false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
