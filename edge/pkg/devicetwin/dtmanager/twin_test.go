@@ -1711,3 +1711,118 @@ func TestDealGetTwin_MalformedPayload_NoCommChan(t *testing.T) {
 		t.Error("DealGetTwin() expected non-nil error when CommChan absent, got nil")
 	}
 }
+
+// TestDealMsgTwinRejectedSyncNilValue verifies that a cloud twin sync that is rejected
+// because of its version does not panic when the cached twin has no expected or actual
+// value, and that the rejected result reports the cached state without that value.
+func TestDealMsgTwinRejectedSyncNilValue(t *testing.T) {
+	str := "v"
+	optional := true
+	newContext := func(twin *dttype.MsgTwin) *dtcontext.DTContext {
+		context := contextFunc(deviceA)
+		context.DeviceList.Store(deviceA, &dttype.Device{Twin: map[string]*dttype.MsgTwin{key1: twin}})
+		return &context
+	}
+
+	tests := []struct {
+		name       string
+		cached     *dttype.MsgTwin
+		msgTwin    *dttype.MsgTwin
+		wantNilExp bool
+		wantNilAct bool
+	}{
+		{
+			name: "stale expected sync, cached twin has only actual",
+			cached: &dttype.MsgTwin{
+				Actual:          &dttype.TwinValue{Value: &str},
+				Optional:        &optional,
+				Metadata:        &dttype.TypeMetadata{Type: typeString},
+				ExpectedVersion: &dttype.TwinVersion{CloudVersion: 5},
+			},
+			msgTwin: &dttype.MsgTwin{
+				Expected:        &dttype.TwinValue{Value: &str},
+				Metadata:        &dttype.TypeMetadata{Type: typeString},
+				ExpectedVersion: &dttype.TwinVersion{CloudVersion: 1},
+			},
+			wantNilExp: true,
+		},
+		{
+			name: "expected sync without version, cached twin has only actual",
+			cached: &dttype.MsgTwin{
+				Actual:          &dttype.TwinValue{Value: &str},
+				Optional:        &optional,
+				Metadata:        &dttype.TypeMetadata{Type: typeString},
+				ExpectedVersion: &dttype.TwinVersion{CloudVersion: 5},
+			},
+			msgTwin: &dttype.MsgTwin{
+				Expected: &dttype.TwinValue{Value: &str},
+				Metadata: &dttype.TypeMetadata{Type: typeString},
+			},
+			wantNilExp: true,
+		},
+		{
+			name: "stale actual sync, cached twin has only expected",
+			cached: &dttype.MsgTwin{
+				Expected:        &dttype.TwinValue{Value: &str},
+				Optional:        &optional,
+				Metadata:        &dttype.TypeMetadata{Type: typeString},
+				ExpectedVersion: &dttype.TwinVersion{CloudVersion: 5},
+				ActualVersion:   &dttype.TwinVersion{CloudVersion: 5},
+			},
+			msgTwin: &dttype.MsgTwin{
+				Actual:        &dttype.TwinValue{Value: &str},
+				Metadata:      &dttype.TypeMetadata{Type: typeString},
+				ActualVersion: &dttype.TwinVersion{CloudVersion: 1},
+			},
+			wantNilAct: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("DealMsgTwin() panicked: %v", r)
+				}
+			}()
+			got := DealMsgTwin(newContext(tt.cached), deviceA, map[string]*dttype.MsgTwin{key1: tt.msgTwin}, SyncDealType)
+			res, ok := got.SyncResult[key1]
+			if !ok {
+				t.Fatalf("DealMsgTwin() did not report the rejected sync for %s", key1)
+			}
+			if tt.wantNilExp && res.Expected != nil {
+				t.Errorf("DealMsgTwin() expected = %+v, want nil", res.Expected)
+			}
+			if tt.wantNilAct && res.Actual != nil {
+				t.Errorf("DealMsgTwin() actual = %+v, want nil", res.Actual)
+			}
+			if res.Metadata == nil || res.Optional == nil {
+				t.Errorf("DealMsgTwin() rejected sync result lost metadata or optional: %+v", res)
+			}
+		})
+	}
+}
+
+// TestDealMsgTwinRejectedSyncKeepsCachedValue verifies that a rejected cloud sync still
+// reports the cached expected value when the cached twin has one.
+func TestDealMsgTwinRejectedSyncKeepsCachedValue(t *testing.T) {
+	cachedValue := "cached"
+	newValue := "new"
+	optional := true
+	context := contextFunc(deviceA)
+	context.DeviceList.Store(deviceA, &dttype.Device{Twin: map[string]*dttype.MsgTwin{key1: {
+		Expected:        &dttype.TwinValue{Value: &cachedValue},
+		Optional:        &optional,
+		Metadata:        &dttype.TypeMetadata{Type: typeString},
+		ExpectedVersion: &dttype.TwinVersion{CloudVersion: 5},
+	}}})
+	got := DealMsgTwin(&context, deviceA, map[string]*dttype.MsgTwin{key1: {
+		Expected:        &dttype.TwinValue{Value: &newValue},
+		Metadata:        &dttype.TypeMetadata{Type: typeString},
+		ExpectedVersion: &dttype.TwinVersion{CloudVersion: 1},
+	}}, SyncDealType)
+	res, ok := got.SyncResult[key1]
+	if !ok || res.Expected == nil || res.Expected.Value == nil || *res.Expected.Value != cachedValue {
+		t.Errorf("DealMsgTwin() rejected sync result = %+v, want cached expected %q", res, cachedValue)
+	}
+}
