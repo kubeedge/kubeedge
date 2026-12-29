@@ -94,6 +94,9 @@ func cleanIPTablesTable(ipt utiliptables.Interface, table utiliptables.Table, is
 		}
 	}
 
+	// Flush all selected chains before deleting any of them. iptables refuses
+	// to delete a chain while another chain still jumps to it.
+	var flushed []utiliptables.Chain
 	for chain := range chains {
 		if !shouldCleanChain(chain, isEdgeNode) {
 			continue
@@ -102,6 +105,9 @@ func cleanIPTablesTable(ipt utiliptables.Interface, table utiliptables.Table, is
 			errs = append(errs, fmt.Errorf("failed to flush iptables chain %s/%s: %w", table, chain, err))
 			continue
 		}
+		flushed = append(flushed, chain)
+	}
+	for _, chain := range flushed {
 		if err := ipt.DeleteChain(table, chain); err != nil && !utiliptables.IsNotFoundError(err) {
 			errs = append(errs, fmt.Errorf("failed to delete iptables chain %s/%s: %w", table, chain, err))
 		}
@@ -165,7 +171,7 @@ func parseIPTablesSave(data []byte) (map[utiliptables.Chain]struct{}, []iptables
 
 func jumpTarget(args []string) utiliptables.Chain {
 	for i := 0; i < len(args)-1; i++ {
-		if args[i] == "-j" || args[i] == "--jump" {
+		if args[i] == "-j" || args[i] == "--jump" || args[i] == "-g" || args[i] == "--goto" {
 			return utiliptables.Chain(args[i+1])
 		}
 	}

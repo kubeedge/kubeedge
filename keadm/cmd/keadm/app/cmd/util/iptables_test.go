@@ -107,6 +107,18 @@ func (f *fakeIPTables) DeleteChain(table utiliptables.Table, chain utiliptables.
 	if len(f.table(table).chains[chain]) > 0 {
 		return fmt.Errorf("Chain is not empty")
 	}
+	for _, rules := range f.table(table).chains {
+		for _, rule := range rules {
+			for i := 0; i < len(rule)-1; i++ {
+				switch rule[i] {
+				case "-j", "--jump", "-g", "--goto":
+					if utiliptables.Chain(rule[i+1]) == chain {
+						return fmt.Errorf("CHAIN_DEL failed (Device or resource busy): chain %s", chain)
+					}
+				}
+			}
+		}
+	}
 	delete(f.table(table).chains, chain)
 	return nil
 }
@@ -223,6 +235,17 @@ func seedEdgeNodeRules(f *fakeIPTables) {
 	f.addChain(utiliptables.TableMangle, "KUBE-IPTABLES-HINT")
 }
 
+var kubeProxyChains = []utiliptables.Chain{"KUBE-SERVICES", "KUBE-SVC-A", "KUBE-SEP-A", "KUBE-MARK-MASQ"}
+
+// seedKubeProxyRules adds service chains that jump from one to the next.
+func seedKubeProxyRules(f *fakeIPTables) {
+	f.addRule(utiliptables.TableNAT, utiliptables.ChainPrerouting, "-j", string(kubeProxyChains[0]))
+	for i := 0; i < len(kubeProxyChains)-1; i++ {
+		f.addRule(utiliptables.TableNAT, kubeProxyChains[i], "-j", string(kubeProxyChains[i+1]))
+	}
+	f.addRule(utiliptables.TableNAT, kubeProxyChains[len(kubeProxyChains)-1], "-j", "MARK", "--set-xmark", "0x4000/0x4000")
+}
+
 func withFakeIPTables(t *testing.T, clients ...utiliptables.Interface) {
 	t.Helper()
 	orig := newIPTablesClients
@@ -271,10 +294,19 @@ func TestCleanIPTablesRemovesKubeEdgeRules(t *testing.T) {
 func TestCleanIPTablesKeepsHostRules(t *testing.T) {
 	fake := newFakeIPTables()
 	seedEdgeNodeRules(fake)
+	fake.addRule(utiliptables.TableNAT, "MYCHAIN", "-j", "OTHERCHAIN")
+	fake.addRule(utiliptables.TableNAT, "OTHERCHAIN", "-j", "RETURN")
 	withFakeIPTables(t, fake)
 
 	if err := CleanIPTables(true); err != nil {
 		t.Fatalf("cleanup failed: %v", err)
+	}
+
+	if got := fake.rules(utiliptables.TableNAT, "MYCHAIN"); len(got) != 1 || strings.Join(got[0], " ") != "-j OTHERCHAIN" {
+		t.Fatalf("unrelated MYCHAIN was changed: %#v", got)
+	}
+	if got := fake.rules(utiliptables.TableNAT, "OTHERCHAIN"); len(got) != 1 || strings.Join(got[0], " ") != "-j RETURN" {
+		t.Fatalf("unrelated OTHERCHAIN was changed: %#v", got)
 	}
 
 	rules := fake.rules(utiliptables.TableNAT, utiliptables.ChainPostrouting)
@@ -326,6 +358,8 @@ func TestCleanIPTablesSaveError(t *testing.T) {
 func TestCleanIPTablesCloudRemovesTunnelPort(t *testing.T) {
 	fake := newFakeIPTables()
 	seedEdgeNodeRules(fake)
+	seedKubeProxyRules(fake)
+	fake.addRule(utiliptables.TableNAT, "KUBE-SERVICES", "-j", "TUNNEL-PORT")
 	withFakeIPTables(t, fake)
 
 	if err := CleanIPTables(false); err != nil {
@@ -336,5 +370,68 @@ func TestCleanIPTablesCloudRemovesTunnelPort(t *testing.T) {
 	}
 	if !fake.hasChain(utiliptables.TableNAT, "KUBE-PORTALS-HOST") {
 		t.Fatal("cloud cleanup removed EdgeMesh proxy chains")
+	}
+	for i := 0; i < len(kubeProxyChains)-1; i++ {
+		rules := fake.rules(utiliptables.TableNAT, kubeProxyChains[i])
+		want := "-j " + string(kubeProxyChains[i+1])
+		if len(rules) != 1 || strings.Join(rules[0], " ") != want {
+			t.Fatalf("%s rules after cloud cleanup = %#v, want %q", kubeProxyChains[i], rules, want)
+		}
+	}
+	if !fake.hasChain(utiliptables.TableNAT, kubeProxyChains[len(kubeProxyChains)-1]) {
+		t.Fatal("cloud cleanup removed KUBE-MARK-MASQ")
+	}
+}
+
+func TestCleanIPTablesRemovesChainedRules(t *testing.T) {
+	for _, protocol := range []utiliptables.Protocol{utiliptables.ProtocolIPv4, utiliptables.ProtocolIPv6} {
+		t.Run(string(protocol), func(t *testing.T) {
+			// Repeat because map order decides which chain is cleaned first.
+			for i := 0; i < 20; i++ {
+				fake := newFakeIPTables()
+				fake.protocol = protocol
+				seedEdgeNodeRules(fake)
+				seedKubeProxyRules(fake)
+				withFakeIPTables(t, fake)
+
+				if err := CleanIPTables(true); err != nil {
+					t.Fatalf("cleanup failed: %v", err)
+				}
+				for _, chain := range kubeProxyChains {
+					if fake.hasChain(utiliptables.TableNAT, chain) {
+						t.Fatalf("%s was still present after cleanup", chain)
+					}
+				}
+				if rules := fake.rules(utiliptables.TableNAT, utiliptables.ChainPrerouting); len(rules) != 0 {
+					t.Fatalf("PREROUTING still has rules: %#v", rules)
+				}
+			}
+		})
+	}
+}
+
+func TestCleanIPTablesRemovesGotoRules(t *testing.T) {
+	for _, flag := range []string{"-g", "--goto"} {
+		t.Run(flag, func(t *testing.T) {
+			fake := newFakeIPTables()
+			seedEdgeNodeRules(fake)
+			fake.addRule(utiliptables.TableFilter, "MYCHAIN", flag, "KUBE-FIREWALL")
+			fake.addRule(utiliptables.TableFilter, "MYCHAIN", "-j", "ACCEPT")
+			withFakeIPTables(t, fake)
+
+			if err := CleanIPTables(true); err != nil {
+				t.Fatalf("cleanup failed: %v", err)
+			}
+			if fake.hasChain(utiliptables.TableFilter, "KUBE-FIREWALL") {
+				t.Fatal("KUBE-FIREWALL was still present after cleanup")
+			}
+			if !fake.hasChain(utiliptables.TableFilter, "MYCHAIN") {
+				t.Fatal("MYCHAIN was removed by cleanup")
+			}
+			rules := fake.rules(utiliptables.TableFilter, "MYCHAIN")
+			if len(rules) != 1 || strings.Join(rules[0], " ") != "-j ACCEPT" {
+				t.Fatalf("MYCHAIN rules after cleanup = %#v, want only the ACCEPT rule", rules)
+			}
+		})
 	}
 }

@@ -41,7 +41,7 @@ var (
 'keadm reset' command can be executed in both cloud and edge node.
 In cloud node it shuts down the cloud processes of KubeEdge.
 In edge node it shuts down the edge processes of KubeEdge.
-'keadm reset' is no longer supported after version v1.22. 
+'keadm reset' is no longer supported after version v1.22.
 You must use the third-level command 'keadm reset cloud' or 'keadm reset edge'.
 `
 	resetExample = `
