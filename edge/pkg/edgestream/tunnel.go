@@ -73,7 +73,7 @@ func (s *TunnelSession) serveContainerExecConnection(m *stream.Message) error {
 	}
 
 	s.AddLocalConnection(m.ConnectID, execCon)
-	klog.V(6).Infof("Get Exec Connection info: %+v", *execCon)
+	klog.V(6).Infof("Get Exec Connection info: %+v", execCon)
 	go s.serveLocalConnection(m, execCon)
 	return nil
 }
@@ -89,7 +89,7 @@ func (s *TunnelSession) serveContainerAttachConnection(m *stream.Message) error 
 	}
 
 	s.AddLocalConnection(m.ConnectID, attachCon)
-	klog.V(6).Infof("Get Attach Connection info: %+v", *attachCon)
+	klog.V(6).Infof("Get Attach Connection info: %+v", attachCon)
 	go s.serveLocalConnection(m, attachCon)
 	return nil
 }

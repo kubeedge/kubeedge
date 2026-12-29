@@ -32,6 +32,9 @@ type EdgedMetricsConnection struct {
 	MessID   uint64        // message id
 	URL      url.URL       `json:"url"`
 	Header   http.Header   `json:"header"`
+
+	// readGuard serializes CacheTunnelMessage with CloseReadChannel.
+	readGuard readChannelGuard
 }
 
 func (ms *EdgedMetricsConnection) GetMessageID() uint64 {
@@ -39,11 +42,13 @@ func (ms *EdgedMetricsConnection) GetMessageID() uint64 {
 }
 
 func (ms *EdgedMetricsConnection) CacheTunnelMessage(msg *Message) {
-	ms.ReadChan <- msg
+	if !ms.readGuard.send(ms.ReadChan, msg) {
+		klog.V(6).Infof("%s is closed, drop message type %s", ms.String(), msg.MessageType.String())
+	}
 }
 
 func (ms *EdgedMetricsConnection) CloseReadChannel() {
-	close(ms.ReadChan)
+	ms.readGuard.close(ms.ReadChan)
 }
 
 func (ms *EdgedMetricsConnection) CleanChannel() {
@@ -72,7 +77,7 @@ func (ms *EdgedMetricsConnection) receiveFromCloudStream(stop chan struct{}) {
 	for mess := range ms.ReadChan {
 		if mess.MessageType == MessageTypeRemoveConnect {
 			klog.Infof("receive remove client id %v", mess.ConnectID)
-			stop <- struct{}{}
+			signalStop(stop)
 		}
 	}
 	klog.V(6).Infof("%s read channel closed", ms.String())
@@ -80,7 +85,7 @@ func (ms *EdgedMetricsConnection) receiveFromCloudStream(stop chan struct{}) {
 
 func (ms *EdgedMetricsConnection) write2CloudStream(tunnel SafeWriteTunneler, resp *http.Response, stop chan struct{}) {
 	defer func() {
-		stop <- struct{}{}
+		signalStop(stop)
 	}()
 	scan := bufio.NewScanner(resp.Body)
 	for scan.Scan() {
