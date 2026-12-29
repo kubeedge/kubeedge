@@ -1223,8 +1223,12 @@ func TestMapObjectFunc(t *testing.T) {
 	if err := policyv1alpha1.AddToScheme(accessScheme); err != nil {
 		t.Errorf("Failed to add access scheme: %v", err)
 	}
+	if err := v1.AddToScheme(accessScheme); err != nil {
+		t.Errorf("Failed to add core scheme: %v", err)
+	}
+	edgeNode := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: pod1.Spec.NodeName, Labels: map[string]string{"node-role.kubernetes.io/edge": ""}}}
 	for _, tc := range tests {
-		fakeClient := fake.NewClientBuilder().WithScheme(accessScheme).WithObjects(tc.input).Build()
+		fakeClient := fake.NewClientBuilder().WithScheme(accessScheme).WithObjects(tc.input, edgeNode).Build()
 		ctr := &Controller{
 			Client: fakeClient,
 			Reader: fakeClient,
@@ -1859,7 +1863,9 @@ func TestVisitRulesForSkipsDanglingRoleRef(t *testing.T) {
 	ctr := &Controller{Reader: fakeClient}
 
 	acc := &policyv1alpha1.ServiceAccountAccess{}
-	ctr.VisitRulesFor(context.Background(), testUser, "ns1", acc)
+	if err := ctr.VisitRulesFor(context.Background(), testUser, "ns1", acc); err != nil {
+		t.Fatalf("a dangling roleRef must be skipped: %v", err)
+	}
 
 	if len(acc.Spec.AccessClusterRoleBinding) != 1 || acc.Spec.AccessClusterRoleBinding[0].ClusterRoleBinding.Name != goodCRB.Name {
 		t.Errorf("expected only the resolvable clusterrolebinding %q to be visited, got %+v", goodCRB.Name, acc.Spec.AccessClusterRoleBinding)
