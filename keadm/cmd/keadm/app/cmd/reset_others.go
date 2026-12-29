@@ -41,7 +41,7 @@ var (
 'keadm reset' command can be executed in both cloud and edge node.
 In cloud node it shuts down the cloud processes of KubeEdge.
 In edge node it shuts down the edge processes of KubeEdge.
-'keadm reset' is no longer supported after version v1.22. 
+'keadm reset' is no longer supported after version v1.22.
 You must use the third-level command 'keadm reset cloud' or 'keadm reset edge'.
 `
 	resetExample = `
@@ -126,6 +126,11 @@ func NewKubeEdgeReset() *cobra.Command {
 				if err := util.RemoveContainers(reset.Endpoint); err != nil {
 					fmt.Printf("Failed to remove containers: %v\n", err)
 				}
+			}
+
+			// Remove leftover KubeEdge iptables rules after the workloads are stopped.
+			if err := util.CleanIPTables(isEdgeNode); err != nil {
+				fmt.Printf("Failed to clean up iptables: %v\n", err)
 			}
 
 			// 3. Clean stateful directories

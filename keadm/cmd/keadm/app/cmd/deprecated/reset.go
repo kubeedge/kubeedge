@@ -101,6 +101,11 @@ func NewDeprecatedKubeEdgeReset() *cobra.Command {
 				fmt.Printf("Failed to remove containers: %v\n", err)
 			}
 
+			// Remove leftover KubeEdge iptables rules after the workloads are stopped.
+			if err := util.CleanIPTables(IsEdgeNode); err != nil {
+				fmt.Printf("Failed to clean up iptables: %v\n", err)
+			}
+
 			// 3. Clean stateful directories
 			if err := cleanDirectories(IsEdgeNode); err != nil {
 				return err

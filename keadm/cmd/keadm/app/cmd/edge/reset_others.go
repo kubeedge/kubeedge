@@ -103,6 +103,10 @@ func NewOtherEdgeReset() *cobra.Command {
 			if err := util.RemoveContainers(reset.Endpoint); err != nil {
 				klog.Warningf("failed to clean up containers, err: %v", err)
 			}
+			step.Printf("clean up iptables rules created by KubeEdge")
+			if err := util.CleanIPTables(isEdgeNode); err != nil {
+				klog.Warningf("failed to clean up iptables, err: %v", err)
+			}
 			step.Printf("clean up dirs created by KubeEdge")
 
 			if err := util.CleanDirectories(isEdgeNode); err != nil {
