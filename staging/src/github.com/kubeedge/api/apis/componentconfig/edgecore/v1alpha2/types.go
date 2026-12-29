@@ -843,7 +843,7 @@ type TailoredKubeletFlag struct {
 	// registerSchedulable tells the edgecore to register the node as
 	// schedulable. Won't have any effect if register-node is false.
 	// DEPRECATED: use registerWithTaints instead
-	RegisterSchedulable bool `json:"registerSchedulable,omitempty"`
+	RegisterSchedulable bool `json:"registerSchedulable"`
 	// SeccompDefault enables the use of `RuntimeDefault` as the default seccomp profile for all workloads on the node.
 	// To use this flag, the corresponding SeccompDefault feature gate must be enabled.
 	SeccompDefault bool `json:"seccompDefault,omitempty"`
@@ -901,7 +901,7 @@ type EdgeHub struct {
 	HTTPServer string `json:"httpServer,omitempty"`
 	// RotateCertificates indicates whether edge certificate can be rotated
 	// default true
-	RotateCertificates bool `json:"rotateCertificates,omitempty"`
+	RotateCertificates bool `json:"rotateCertificates"`
 }
 
 // EdgeHubQUIC indicates the quic client config
