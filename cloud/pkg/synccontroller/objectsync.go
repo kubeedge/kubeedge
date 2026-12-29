@@ -149,7 +149,7 @@ func GetObjectResourceVersion(obj interface{}) string {
 
 	accessor, err := meta.Accessor(obj)
 	if err != nil {
-		klog.Errorf("Failed to get resourceVersion of the object: %v", obj)
+		klog.Errorf("Failed to get resourceVersion of the object of type %T: %v", obj, err)
 		return ""
 	}
 

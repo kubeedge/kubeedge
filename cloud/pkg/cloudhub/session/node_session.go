@@ -290,7 +290,7 @@ func (ns *NodeSession) syncNoAckMessage() (bool, error) {
 		return true, nil
 	}
 
-	klog.V(4).Infof("send message to node %s, %s, content %s", ns.nodeID, msg.String(), msg.Content)
+	klog.V(4).Infof("send message to node %s, %s", ns.nodeID, msg)
 
 	common.TrimMessage(msg)
 
@@ -315,7 +315,7 @@ func (ns *NodeSession) syncAckMessage() (bool, error) {
 		return false, err
 	}
 
-	klog.V(4).Infof("send message to node %s, %s, content %s", ns.nodeID, msg.String(), msg.Content)
+	klog.V(4).Infof("send message to node %s, %s", ns.nodeID, msg)
 
 	copyMsg := common.DeepCopy(msg)
 	common.TrimMessage(copyMsg)

@@ -17,9 +17,14 @@ limitations under the License.
 package csidriver
 
 import (
+	"bytes"
+	"context"
 	"testing"
 
+	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/stretchr/testify/assert"
+	"google.golang.org/grpc"
+	"k8s.io/klog/v2"
 
 	"github.com/kubeedge/beehive/pkg/core/model"
 )
@@ -184,6 +189,43 @@ func TestExtractMessage(t *testing.T) {
 				assert.NotNil(msg)
 				assert.IsType(&model.Message{}, msg)
 			}
+		})
+	}
+}
+
+func TestLogGRPCHidesContexts(t *testing.T) {
+	secret := map[string]string{"token": "s3cret"}
+	cases := map[string]struct {
+		req, resp interface{}
+		volume    string
+	}{
+		"create": {
+			req:    &csi.CreateVolumeRequest{Name: "pvc-1", Parameters: secret},
+			resp:   &csi.CreateVolumeResponse{Volume: &csi.Volume{VolumeId: "vol-1", VolumeContext: secret}},
+			volume: "vol-1",
+		},
+		"publish": {
+			req:    &csi.ControllerPublishVolumeRequest{VolumeId: "vol-2", VolumeContext: secret},
+			resp:   &csi.ControllerPublishVolumeResponse{PublishContext: secret},
+			volume: "vol-2",
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			state := klog.CaptureState()
+			defer state.Restore()
+			klog.LogToStderr(false)
+			klog.SetOutput(&buf)
+
+			resp, err := logGRPC(context.Background(), c.req, &grpc.UnaryServerInfo{FullMethod: "/csi/" + name},
+				func(context.Context, interface{}) (interface{}, error) { return c.resp, nil })
+			klog.Flush()
+
+			assert.NoError(t, err)
+			assert.Equal(t, c.resp, resp)
+			assert.Contains(t, buf.String(), c.volume)
+			assert.NotContains(t, buf.String(), "s3cret")
 		})
 	}
 }

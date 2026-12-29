@@ -91,7 +91,7 @@ func (ms *EdgedMetricsConnection) write2CloudStream(tunnel SafeWriteTunneler, re
 			klog.Errorf("write tunnel message %v error", msg)
 			return
 		}
-		klog.V(4).Infof("%v write metrics data %v", ms.String(), string(scan.Bytes()))
+		klog.V(4).Infof("%v write metrics data, length %d", ms.String(), len(scan.Bytes()))
 	}
 }
 

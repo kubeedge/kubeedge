@@ -20,7 +20,6 @@ require (
 	github.com/gorilla/websocket v1.5.0
 	github.com/kubeedge/api v0.0.0
 	github.com/kubeedge/beehive v0.0.0
-	github.com/kubernetes-csi/csi-lib-utils v0.6.1
 	github.com/mattn/go-sqlite3 v1.14.22
 	github.com/onsi/ginkgo/v2 v2.21.0
 	github.com/onsi/gomega v1.35.1

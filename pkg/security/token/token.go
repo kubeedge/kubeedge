@@ -69,7 +69,7 @@ func Verify(token string, caKey []byte) (bool, error) {
 func VerifyCAAndGetRealToken(token string, ca []byte) (string, error) {
 	tokenParts := strings.Split(token, ".")
 	if len(tokenParts) != 4 {
-		return "", fmt.Errorf("token %s credentials are in the wrong format", token)
+		return "", fmt.Errorf("token credentials are in the wrong format: got %d parts, want 4", len(tokenParts))
 	}
 	if currentHash := hashCA(ca); currentHash != tokenParts[0] {
 		return "", fmt.Errorf("failed to validate CA certificate. tokenCAhash: %s, CAhash: %s",
