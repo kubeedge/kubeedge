@@ -17,10 +17,14 @@ limitations under the License.
 package util
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"math/big"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -67,18 +71,19 @@ func parseSetByComma(set string) []string {
 // ParseSetByEqual splits a set line according to the first equal: a value can have more.
 //
 // A set line is of the form ["name1=value1","name2=value2"]
-func parseSetByEqual(set []string) ([]string, []string) {
+func parseSetByEqual(set []string) ([]string, []string, error) {
 	var names []string
 	var vals []string
-	for _, s := range set {
+	for i, s := range set {
 		name, val, found := strings.Cut(s, "=")
 		if !found {
-			continue
+			// Without the item: it can be a part of a password.
+			return nil, nil, fmt.Errorf("item %d has no equals sign, a value with a comma must be in double quotes", i+1)
 		}
 		names = append(names, name)
 		vals = append(vals, val)
 	}
-	return names, vals
+	return names, vals, nil
 }
 
 // ParseSetValue parses the value in the split set line.
@@ -95,8 +100,8 @@ func parseSetValue(vals []string) []interface{} {
 // The representation of {value} will be interpreted by array.
 func parseValue(s string) interface{} {
 	if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
-		if isMap(s) {
-			return parseMap(s)
+		if pairs := splitItems(s[1:len(s)-1], pairPattern); pairs != nil {
+			return parseMap(pairs)
 		}
 		return parseArray(s)
 	}
@@ -113,29 +118,58 @@ func parseValue(s string) interface{} {
 	return trimStringVal(s)
 }
 
-// isMap returns whether every item in the braces has a colon.
-func isMap(s string) bool {
-	for _, item := range strings.Split(s[1:len(s)-1], ",") {
-		if !strings.Contains(item, ":") {
-			return false
+// The first item or key:value pair in the braces and the separator after it. A comma or colon
+// in a double-quoted item, key or value belongs to it.
+var (
+	itemPattern = regexp.MustCompile(`^(\s*"[^"]*"\s*|[^,]*)(,|$)`)
+	pairPattern = regexp.MustCompile(`^(\s*"[^"]*"\s*|[^,:"]*):(\s*"[^"]*"\s*|[^,]*)(,|$)`)
+)
+
+// splitItems returns the submatches of each item in s, or nil if one does not match.
+func splitItems(s string, pattern *regexp.Regexp) [][]string {
+	var items [][]string
+	for {
+		item := pattern.FindStringSubmatch(s)
+		if item == nil {
+			return nil
 		}
+		items = append(items, item)
+		if item[len(item)-1] == "" {
+			return items
+		}
+		s = s[len(item[0]):]
 	}
-	return true
 }
 
-// ParseMap parses the value of map.
-func parseMap(s string) interface{} {
-	s = s[1 : len(s)-1]
-	keyValuePairs := strings.Split(s, ",")
-	keyValue := strings.Split(keyValuePairs[0], ":")
-	myMap := makeMap(reflect.TypeOf(parseValue(keyValue[0])), reflect.TypeOf(parseValue(keyValue[1])))
-	for _, pair := range keyValuePairs {
-		keyValue := strings.Split(pair, ":")
-		parseKey := parseValue(keyValue[0])
-		parseVal := parseValue(keyValue[1])
-		setValue(myMap, parseKey, parseVal)
+// ParseMap parses the key:value pairs of a map, matched by pairPattern.
+func parseMap(pairs [][]string) interface{} {
+	keys, vals := make([]string, len(pairs)), make([]string, len(pairs))
+	for i, pair := range pairs {
+		keys[i], vals[i] = pair[1], pair[2]
+	}
+	parsedKeys, parsedVals := parseSetValue(keys), parseSetValue(vals)
+	for i, key := range parsedKeys {
+		// A key in braces is parsed to a list, which can't be a map key.
+		if !reflect.TypeOf(key).Comparable() {
+			parsedKeys[i] = trimStringVal(keys[i])
+		}
+	}
+	myMap := makeMap(commonType(parsedKeys), commonType(parsedVals))
+	for i, key := range parsedKeys {
+		setValue(myMap, key, parsedVals[i])
 	}
 	return myMap
+}
+
+// commonType returns the type of the values, or of interface{} if they differ in type.
+func commonType(vals []interface{}) reflect.Type {
+	valType := reflect.TypeOf(vals[0])
+	for _, val := range vals {
+		if reflect.TypeOf(val) != valType {
+			return reflect.TypeFor[interface{}]()
+		}
+	}
+	return valType
 }
 
 // use reflect build map
@@ -152,40 +186,49 @@ func setValue(m interface{}, key interface{}, value interface{}) {
 	v.SetMapIndex(k, vv)
 }
 
-// ParseArray parses the value of array.
+// ParseArray parses the value of array. It is of numbers only if all its items are.
 func parseArray(s string) interface{} {
-	s = s[1 : len(s)-1]
-	vals := strings.Split(s, ",")
-	switch parseType(vals[0]) {
-	case "int":
-		intArray := make([]int, len(vals))
-		for i, v := range vals {
-			v = strings.TrimSpace(v)
-			intValue, _ := strconv.Atoi(v)
-			intArray[i] = intValue
-		}
-		return intArray
-	case "float":
-		floatArray := make([]float64, len(vals))
-		for i, v := range vals {
-			v = strings.TrimSpace(v)
-			floatValue, _ := strconv.ParseFloat(v, 64)
-			floatArray[i] = floatValue
-		}
-		return floatArray
-	default:
-		stringArray := make([]string, len(vals))
-		for i, v := range vals {
-			stringArray[i] = trimStringVal(v)
-		}
-		return stringArray
+	items := splitItems(s[1:len(s)-1], itemPattern)
+	vals := make([]string, len(items))
+	for i, item := range items {
+		vals[i] = item[1]
 	}
+	// A space before the first number makes it a list of strings.
+	if firstType := parseType(vals[0]); firstType == "int" || firstType == "float" {
+		if ints, ok := parseItems(vals, strconv.Atoi); ok {
+			return ints
+		}
+		if floats, ok := parseItems(vals, parseFloat); ok {
+			return floats
+		}
+	}
+	for i, val := range vals {
+		vals[i] = trimStringVal(val)
+	}
+	return vals
+}
+
+func parseFloat(s string) (float64, error) {
+	return strconv.ParseFloat(s, 64)
+}
+
+// parseItems parses all the items, or returns false.
+func parseItems[T any](vals []string, parse func(string) (T, error)) ([]T, bool) {
+	items := make([]T, len(vals))
+	for i, val := range vals {
+		item, err := parse(strings.TrimSpace(val))
+		if err != nil {
+			return nil, false
+		}
+		items[i] = item
+	}
+	return items, true
 }
 
 func trimStringVal(s string) string {
 	// trim space
 	s = strings.TrimSpace(s)
-	if (strings.HasPrefix(s, "'") && strings.HasSuffix(s, "'")) || (strings.HasPrefix(s, "\"") && strings.HasSuffix(s, "\"")) {
+	if len(s) > 1 && ((strings.HasPrefix(s, "'") && strings.HasSuffix(s, "'")) || (strings.HasPrefix(s, "\"") && strings.HasSuffix(s, "\""))) {
 		// trim paired single or double quotation marks
 		s = s[1 : len(s)-1]
 	}
@@ -342,14 +385,16 @@ func convertTargetValue(targetType reflect.Type, valueToSet reflect.Value) (refl
 	}
 	// support numeric convert
 	if isNumericKind(targetType.Kind()) && isNumericKind(valueToSet.Kind()) {
-		if valueToSet.Type().ConvertibleTo(targetType) {
-			return valueToSet.Convert(targetType), nil
-		}
+		return convertNumber(targetType, valueToSet)
 	}
-	// support point value
-	if targetType.Kind() == reflect.Ptr && valueToSet.Type().ConvertibleTo(targetType.Elem()) {
+	// support point value, but not a map for a section: it would reset the fields not in the map
+	if targetType.Kind() == reflect.Ptr &&
+		!(targetType.Elem().Kind() == reflect.Struct && valueToSet.Kind() == reflect.Map) {
+		convertedValue, err := convertTargetValue(targetType.Elem(), valueToSet)
+		if err != nil {
+			return reflect.Value{}, err
+		}
 		ptr := reflect.New(targetType.Elem())
-		convertedValue := valueToSet.Convert(targetType.Elem())
 		ptr.Elem().Set(convertedValue)
 		return ptr, nil
 	}
@@ -360,13 +405,43 @@ func convertTargetValue(targetType reflect.Type, valueToSet reflect.Value) (refl
 			return reflect.Value{}, err
 		}
 		targetValue := reflect.New(targetType).Interface()
-		err = json.Unmarshal(jsonNewValue, targetValue)
-		if err != nil {
-			return reflect.Value{}, err
+		decoder := json.NewDecoder(bytes.NewReader(jsonNewValue))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(targetValue); err != nil {
+			// Without the error of the decoder: it can contain the value.
+			return reflect.Value{}, fmt.Errorf("The value does not fit type %s, or has a field that it lacks", targetType)
 		}
 		return reflect.Indirect(reflect.ValueOf(targetValue)), nil
 	}
 	return reflect.Value{}, fmt.Errorf("Provided value type %s does not match target type %s", valueToSet.Type(), targetType)
+}
+
+// convertNumber converts a number to a numeric type. It returns an error, without the number,
+// if an integer type cannot hold it exactly or a float type would make it infinite.
+func convertNumber(targetType reflect.Type, number reflect.Value) (reflect.Value, error) {
+	converted := number.Convert(targetType)
+	var fits bool
+	if converted.CanFloat() {
+		fits = !number.CanFloat() || !converted.OverflowFloat(number.Float())
+	} else if !number.CanFloat() || !math.IsNaN(number.Float()) {
+		fits = exactNumber(converted).Cmp(exactNumber(number)) == 0
+	}
+	if !fits {
+		return reflect.Value{}, fmt.Errorf("The number does not fit type %s", targetType)
+	}
+	return converted, nil
+}
+
+// exactNumber returns the value of a number other than NaN, to compare numbers of any types.
+func exactNumber(number reflect.Value) *big.Float {
+	switch {
+	case number.CanInt():
+		return new(big.Float).SetInt64(number.Int())
+	case number.CanUint():
+		return new(big.Float).SetUint64(number.Uint())
+	default:
+		return new(big.Float).SetFloat64(number.Float())
+	}
 }
 
 func ensureSliceCapacity(sliceVal reflect.Value, index int) {
@@ -555,10 +630,34 @@ func parseTag(cfg interface{}, name string) string {
 	return parseName
 }
 
+// startsWithField returns whether the first part of the name is a field of the config.
+func startsWithField(cfg interface{}, name string) bool {
+	first, _, _ := strings.Cut(name, ".")
+	first, _, _ = strings.Cut(first, "[")
+	cfgType := reflect.TypeOf(cfg).Elem()
+	if isFirstLetterUpper(first) {
+		_, found := cfgType.FieldByName(first)
+		return found
+	}
+	for i := 0; i < cfgType.NumField(); i++ {
+		if tag, _, _ := strings.Cut(cfgType.Field(i).Tag.Get("json"), ","); tag != "" && tag == first {
+			return true
+		}
+	}
+	return false
+}
+
 func ParseSet(cfg interface{}, set string) error {
 	sets := parseSetByComma(set)
-	names, vals := parseSetByEqual(sets)
+	names, vals, err := parseSetByEqual(sets)
+	if err != nil {
+		return err
+	}
 	for i, val := range vals {
+		if !startsWithField(cfg, names[i]) {
+			// Without the name: it can be a part of a password.
+			return fmt.Errorf("item %d does not start with a field of the config, a value with a comma must be in double quotes", i+1)
+		}
 		if keadmset.MayHideField(val) {
 			// Without the value: it can be a password.
 			return fmt.Errorf("%s: a double quote or brace inside the value takes in the text after it", names[i])
