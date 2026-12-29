@@ -513,24 +513,51 @@ func TestCreateDMIClient_Concurrent(t *testing.T) {
 	assert.NotNil(t, dc)
 }
 
+func TestGetDMIClientConnIsolatesCalls(t *testing.T) {
+	sock, cleanup := startUnixServer(t, &fakeMapperServer{})
+	defer cleanup()
+	dcs := freshClients()
+	if err := dcs.CreateDMIClient("modbus", sock, false); err != nil {
+		t.Fatal(err)
+	}
+	first, err := dcs.getDMIClientConn("modbus")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.close()
+	second, err := dcs.getDMIClientConn("modbus")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.close()
+	assert.NotSame(t, first, second)
+	assert.NotSame(t, first.Conn, second.Conn)
+	assert.NoError(t, dcs.CreateDMIClient("modbus", sock+".new", false))
+	assert.Equal(t, sock, first.socket)
+	assert.Equal(t, sock, second.socket)
+}
+
 func TestRegisterDevice_Concurrent(t *testing.T) {
 	fake := &fakeMapperServer{}
 	sock, cleanup := startUnixServer(t, fake)
 	defer cleanup()
 
+	dcs := freshClients()
+	assert.NoError(t, dcs.CreateDMIClient("modbus", sock, false))
+
 	var wg sync.WaitGroup
 	for i := 0; i < 10; i++ {
-		wg.Add(1)
+		wg.Add(2)
 		go func(i int) {
 			defer wg.Done()
-			// Each goroutine gets its own DMIClients instance to avoid
-			// the shared DMIClient.Client being nilled by dc.close() in
-			// one goroutine while another goroutine is mid-RPC.
-			dcs := freshClients()
-			dcs.clients["modbus"] = &DMIClient{protocol: "modbus", socket: sock}
 			err := dcs.RegisterDevice(newDevice(fmt.Sprintf("dev%d", i), "default", "modbus"))
 			assert.NoError(t, err)
 		}(i)
+		go func() {
+			defer wg.Done()
+			err := dcs.CreateDMIClient("modbus", sock, false)
+			assert.NoError(t, err)
+		}()
 	}
 	wg.Wait()
 }
