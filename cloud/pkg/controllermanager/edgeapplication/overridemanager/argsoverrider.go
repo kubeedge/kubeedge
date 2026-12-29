@@ -21,7 +21,7 @@ func (o *ArgsOverrider) ApplyOverrides(rawObj *unstructured.Unstructured, overri
 			return err
 		}
 
-		klog.V(4).Infof("Parsed JSON patches by argsOverriders(%+v): %+v", argsOverriders[index], patches)
+		klog.V(4).Infof("Parsed JSON patches by argsOverriders for container %s: %v", argsOverriders[index].ContainerName, patches)
 		if err = applyJSONPatch(rawObj, patches); err != nil {
 			return err
 		}

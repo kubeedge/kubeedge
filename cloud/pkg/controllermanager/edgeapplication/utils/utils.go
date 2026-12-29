@@ -112,17 +112,32 @@ func GetTemplatesInfosOfEdgeApp(edgeApp *appsv1alpha1.EdgeApplication, yamlSeria
 	tmplInfos := []*TemplateInfo{}
 	errs := []error{}
 	for index, manifest := range edgeApp.Spec.WorkloadTemplate.Manifests {
-		obj := &unstructured.Unstructured{}
-		_, _, err := yamlSerializer.Decode(manifest.Raw, nil, obj)
+		obj, err := DecodeTemplate(yamlSerializer, manifest.Raw)
 		if err != nil {
-			klog.Errorf("failed to decode manifest of edgeapp %s/%s, %v, manifest: %s",
-				edgeApp.Namespace, edgeApp.Name, err, manifest)
+			klog.Errorf("failed to decode manifest %d of edgeapp %s/%s, %d bytes, %v",
+				index, edgeApp.Namespace, edgeApp.Name, len(manifest.Raw), err)
 			errs = append(errs, err)
 			continue
 		}
 		tmplInfos = append(tmplInfos, &TemplateInfo{Ordinal: index, Template: obj})
 	}
 	return tmplInfos, errors.NewAggregate(errs)
+}
+
+// DecodeTemplate decodes a template. Its error does not contain the document,
+// which may hold a Secret; the errors of the serializer may.
+func DecodeTemplate(serializer runtime.Serializer, data []byte) (*unstructured.Unstructured, error) {
+	obj := &unstructured.Unstructured{}
+	_, _, err := serializer.Decode(data, nil, obj)
+	switch {
+	case runtime.IsMissingKind(err):
+		return nil, runtime.NewMissingKindErr("<redacted>")
+	case runtime.IsMissingVersion(err):
+		return nil, runtime.NewMissingVersionErr("<redacted>")
+	case err != nil:
+		return nil, err
+	}
+	return obj, nil
 }
 
 func IsInitStatus(status *appsv1alpha1.ManifestStatus) bool {

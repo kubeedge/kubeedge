@@ -9,12 +9,27 @@ KubeEdge Authors:
 package overridemanager
 
 import (
+	"fmt"
+	"strings"
+
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/klog/v2"
 )
+
+// getContainers returns the containers at the path of the object.
+func getContainers(rawObj *unstructured.Unstructured, path string) ([]interface{}, error) {
+	containers, _, err := unstructured.NestedSlice(rawObj.Object, strings.Split(path, pathSplit)...)
+	if err != nil {
+		// err holds the value found at the path, do not print it
+		return nil, fmt.Errorf("failed to retrieve path(%s) from rawObj: not a list of containers", path)
+	}
+	klog.V(4).Infof("got %d containers at path %s", len(containers), path)
+	return containers, nil
+}
 
 // ConvertToPod converts a Pod object from unstructured to typed.
 func ConvertToPod(obj *unstructured.Unstructured) (*corev1.Pod, error) {

@@ -39,7 +39,7 @@ func (o *ResourcesOverrider) ApplyOverrides(rawObj *unstructured.Unstructured, o
 			return err
 		}
 
-		klog.V(4).Infof("Parsed JSON patches by ResourcesOverrider(%+v): %+v", resourcesOverriders[index], patches)
+		klog.V(4).Infof("Parsed JSON patches by ResourcesOverrider for container %s: %v", resourcesOverriders[index].ContainerName, patches)
 		if err = applyJSONPatch(rawObj, patches); err != nil {
 			return err
 		}
@@ -69,14 +69,10 @@ func buildResourcesPatches(rawObj *unstructured.Unstructured, resourcesOverrider
 
 func buildResourcesPatchesWithPath(specContainersPath string, rawObj *unstructured.Unstructured, resourcesOverrider *v1alpha1.ResourcesOverrider) ([]overrideOption, error) {
 	patches := make([]overrideOption, 0)
-	containers, ok, err := unstructured.NestedSlice(rawObj.Object, strings.Split(specContainersPath, pathSplit)...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to retrieve path(%s) from rawObj, error: %v", specContainersPath, err)
+	containers, err := getContainers(rawObj, specContainersPath)
+	if err != nil || len(containers) == 0 {
+		return nil, err
 	}
-	if !ok || len(containers) == 0 {
-		return nil, nil
-	}
-	klog.V(4).Infof("buildResourcesPatchesWithPath containers info (%+v)", containers)
 	for index, container := range containers {
 		if container.(map[string]interface{})["name"] == resourcesOverrider.ContainerName {
 			resourcesPath := fmt.Sprintf("/%s/%d/resources", specContainersPath, index)

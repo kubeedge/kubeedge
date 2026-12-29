@@ -39,7 +39,7 @@ func (o *EnvOverrider) ApplyOverrides(rawObj *unstructured.Unstructured, overrid
 			return err
 		}
 
-		klog.V(4).Infof("Parsed JSON patches by EnvOverrider(%+v): %+v", envOverriders[index], patches)
+		klog.V(4).Infof("Parsed JSON patches by EnvOverrider for container %s: %v", envOverriders[index].ContainerName, patches)
 		if err = applyJSONPatch(rawObj, patches); err != nil {
 			return err
 		}
@@ -69,14 +69,10 @@ func buildEnvPatches(rawObj *unstructured.Unstructured, envOverrider *v1alpha1.E
 
 func buildEnvPatchesWithPath(specContainersPath string, rawObj *unstructured.Unstructured, envOverrider *v1alpha1.EnvOverrider) ([]overrideOption, error) {
 	patches := make([]overrideOption, 0)
-	containers, ok, err := unstructured.NestedSlice(rawObj.Object, strings.Split(specContainersPath, pathSplit)...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to retrieve path(%s) from rawObj, error: %v", specContainersPath, err)
+	containers, err := getContainers(rawObj, specContainersPath)
+	if err != nil || len(containers) == 0 {
+		return nil, err
 	}
-	if !ok || len(containers) == 0 {
-		return nil, nil
-	}
-	klog.V(4).Infof("buildEnvPatchesWithPath containers info (%+v)", containers)
 	for index, container := range containers {
 		if container.(map[string]interface{})["name"] == envOverrider.ContainerName {
 			envPath := fmt.Sprintf("/%s/%d/env", specContainersPath, index)
@@ -100,7 +96,7 @@ func buildEnvPatchesWithPath(specContainersPath string, rawObj *unstructured.Uns
 				patch, _ = acquireReplaceEnvOverrideOption(envPath, envValue, envOverrider)
 			}
 
-			klog.V(4).Infof("[buildEnvPatchesWithPath] containers patch info (%+v)", patch)
+			klog.V(4).Infof("[buildEnvPatchesWithPath] containers patch info (%v)", patch)
 			patches = append(patches, patch)
 		}
 	}
@@ -208,7 +204,8 @@ func convertToEnvVar(value interface{}) (*corev1.EnvVar, error) {
 	if value, ok := envMap["valueFrom"].(map[string]interface{}); ok {
 		valueFrom, err := convertToEnvVarSource(value)
 		if err != nil {
-			return nil, err
+			// err holds the malformed value, do not print it
+			return nil, fmt.Errorf("invalid valueFrom of env %s", name)
 		}
 		env.ValueFrom = &valueFrom
 	}

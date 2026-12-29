@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"text/template"
@@ -47,6 +48,14 @@ const (
 	defaultMaxRunNum       = 5
 )
 
+// secretArgRegexp matches from the first "token" (common.FlagNameToken), "password"
+// (both can be in a --set key) or shorthand -t to the end. It does not look for the
+// end of the value: quoting, continuations and typos would leak it.
+var secretArgRegexp = regexp.MustCompile(`(?is)((?:token|password)=?|(?:^|[\s"'])[-–—]t).*`)
+
+// yamlValueRegexp matches the parts of a yaml.v2 error that quote the document.
+var yamlValueRegexp = regexp.MustCompile("(?s)(cannot (?:unmarshal|decode) ).*( into | as a )|anchor '.*'")
+
 func NewEdgeBatchProcess() *cobra.Command {
 	bacthProcessOpts := &common.BatchProcessOptions{}
 	var cfg *common.Config
@@ -70,7 +79,7 @@ func NewEdgeBatchProcess() *cobra.Command {
 			}
 			err = yaml.Unmarshal(configData, &cfg)
 			if err != nil {
-				return errors.Errorf("error unmarshaling config data: %v", err)
+				return errors.Errorf("error unmarshaling config data: %v", redactYAMLError(err))
 			}
 
 			step.Printf("Checking whether the node names are duplicated.")
@@ -83,7 +92,8 @@ func NewEdgeBatchProcess() *cobra.Command {
 
 				replacedCmd, err := replacePlaceholders(node.KeadmCmd, cfg.Keadm.CmdTplArgs)
 				if err != nil {
-					return errors.Errorf("error replacing placeholders in keadm command: %v", err)
+					// err quotes the template, which may hold a token
+					return errors.Errorf("keadmCmd of node %s is not a valid template, a placeholder looks like {{.token}}", node.NodeName)
 				}
 				cfg.Nodes[i].KeadmCmd = replacedCmd
 			}
@@ -444,16 +454,36 @@ func executeKeadmCommand(client *ssh.Client, nodeName, cmd string, keadmBinDirec
 	} else {
 		execCmd = fmt.Sprintf("cd %s && ./keadm %s", execDir, cmd)
 	}
-	klog.Infof("%s: Executing command %s", nodeName, execCmd)
+	maskedCmd := maskSecrets(execCmd)
+	klog.Infof("%s: Executing command %s", nodeName, maskedCmd)
 
 	// Redirect output to console
 	session.Stdout = os.Stdout
 	session.Stderr = os.Stderr
 
 	if err = session.Run(execCmd); err != nil {
-		return errors.Errorf("failed to execute keadm command %s: %v", execCmd, err)
+		return errors.Errorf("failed to execute keadm command %s: %v", maskedCmd, err)
 	}
 	return nil
+}
+
+// maskSecrets hides a keadm command from its first token or password on, for logs and errors.
+func maskSecrets(cmd string) string {
+	return secretArgRegexp.ReplaceAllString(cmd, "${1}******")
+}
+
+// redactYAMLError drops the quoted values, one may be an SSH password.
+func redactYAMLError(err error) error {
+	msgs := []string{err.Error()}
+	var typeErr *yaml.TypeError
+	if errors.As(err, &typeErr) {
+		msgs = typeErr.Errors
+	}
+	redacted := make([]string, len(msgs))
+	for i, msg := range msgs {
+		redacted[i] = yamlValueRegexp.ReplaceAllString(msg, "${1}<redacted>${2}")
+	}
+	return errors.New(strings.Join(redacted, "; "))
 }
 
 func getNodeArch(client *ssh.Client) (string, error) {
