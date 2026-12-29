@@ -23,6 +23,9 @@ spec:
     spec:
       hostNetwork: true
       restartPolicy: Always
+      {{- with .Values.mosquitto.image.pullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
       volumes:
         - name: mqtt-data-path
           hostPath:
