@@ -30,6 +30,8 @@ import (
 	"k8s.io/kubernetes/pkg/kubelet/config"
 	kubelettypes "k8s.io/kubernetes/pkg/kubelet/types"
 	kubeletutil "k8s.io/kubernetes/pkg/kubelet/util"
+
+	"github.com/kubeedge/beehive/pkg/core/model"
 )
 
 const testNodeName = "test-node"
@@ -216,4 +218,70 @@ func podNames(pods []*v1.Pod) []string {
 		names = append(names, pod.Namespace+"/"+pod.Name)
 	}
 	return names
+}
+
+// TestDeletingHeldPodDropsItsHeldUpdates makes sure the held updates of a deleted pod are
+// forgotten, so unholding a new pod with the same name doesn't replay the deleted pod to kubelet.
+func TestDeletingHeldPodDropsItsHeldUpdates(t *testing.T) {
+	updatesChan := make(chan interface{}, 10)
+	e := &edged{
+		nodeName:       testNodeName,
+		heldPodUpdates: make(map[string][]kubelettypes.PodUpdate),
+	}
+
+	oldPod := newTestPod("default", "web-0", "uid-1", v1.PodPending, true)
+	if err := e.handlePodListFromMetaManager(marshalPodList(t, oldPod), updatesChan); err != nil {
+		t.Fatalf("handlePodListFromMetaManager failed: %v", err)
+	}
+	if len(e.heldPodUpdates["default/web-0"]) != 1 {
+		t.Fatalf("expected web-0 to be held, got %v", e.heldPodUpdates)
+	}
+
+	content, err := json.Marshal(oldPod)
+	if err != nil {
+		t.Fatalf("failed to marshal pod: %v", err)
+	}
+	if err := e.handlePod(model.DeleteOperation, content, updatesChan); err != nil {
+		t.Fatalf("handlePod(delete) failed: %v", err)
+	}
+	if held, exists := e.heldPodUpdates["default/web-0"]; exists {
+		t.Fatalf("the deleted pod's held updates are still cached: %d update(s)", len(held))
+	}
+
+	newPod := newTestPod("default", "web-0", "uid-2", v1.PodPending, true)
+	if err := e.handlePodListFromMetaManager(marshalPodList(t, newPod), updatesChan); err != nil {
+		t.Fatalf("handlePodListFromMetaManager failed: %v", err)
+	}
+	held := e.heldPodUpdates["default/web-0"]
+	if len(held) != 1 || held[0].Pods[0].UID != newPod.UID {
+		t.Fatalf("expected only the new pod to be held, got %d update(s)", len(held))
+	}
+}
+
+// TestDeletingEarlierPodKeepsHeldUpdatesOfNewPod makes sure a late delete of an earlier pod with
+// the same name leaves the updates held for the current pod alone.
+func TestDeletingEarlierPodKeepsHeldUpdatesOfNewPod(t *testing.T) {
+	updatesChan := make(chan interface{}, 10)
+	e := &edged{
+		nodeName:       testNodeName,
+		heldPodUpdates: make(map[string][]kubelettypes.PodUpdate),
+	}
+
+	newPod := newTestPod("default", "web-0", "uid-2", v1.PodPending, true)
+	if err := e.handlePodListFromMetaManager(marshalPodList(t, newPod), updatesChan); err != nil {
+		t.Fatalf("handlePodListFromMetaManager failed: %v", err)
+	}
+
+	content, err := json.Marshal(newTestPod("default", "web-0", "uid-1", v1.PodPending, true))
+	if err != nil {
+		t.Fatalf("failed to marshal pod: %v", err)
+	}
+	if err := e.handlePod(model.DeleteOperation, content, updatesChan); err != nil {
+		t.Fatalf("handlePod(delete) failed: %v", err)
+	}
+
+	held := e.heldPodUpdates["default/web-0"]
+	if len(held) != 1 || held[0].Pods[0].UID != newPod.UID {
+		t.Fatalf("expected the new pod to stay held, got %d update(s)", len(held))
+	}
 }
