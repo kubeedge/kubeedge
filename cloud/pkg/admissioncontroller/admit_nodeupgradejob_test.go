@@ -129,6 +129,26 @@ func TestAdmitNodeUpgradeJob(t *testing.T) {
 			expectedAllowed: true,
 		},
 		{
+			name:      "Finalizer removal from a job with a version and image refused on create",
+			operation: admissionv1.Update,
+			upgrade: &v1alpha1.NodeUpgradeJob{
+				Spec: v1alpha1.NodeUpgradeJobSpec{
+					Version:   "v1.0.0+build",
+					Image:     "invalid-image",
+					NodeNames: []string{"node1"},
+				},
+			},
+			oldUpgrade: &v1alpha1.NodeUpgradeJob{
+				ObjectMeta: metav1.ObjectMeta{Finalizers: []string{"test"}},
+				Spec: v1alpha1.NodeUpgradeJobSpec{
+					Version:   "v1.0.0+build",
+					Image:     "invalid-image",
+					NodeNames: []string{"node1"},
+				},
+			},
+			expectedAllowed: true,
+		},
+		{
 			name:      "Invalid Update - Spec Change",
 			operation: admissionv1.Update,
 			upgrade: &v1alpha1.NodeUpgradeJob{
