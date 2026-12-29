@@ -89,14 +89,9 @@ func parseResource(message *model.Message) (string, string, string) {
 	if resType != model.ResourceTypeServiceAccountToken {
 		return resource, resType, resID
 	}
-	var tokenReq authenticationv1.TokenRequest
-	content, err := message.GetContentData()
+	tokenReq, err := tokenRequestFrom(message)
 	if err != nil {
 		klog.Errorf("failed to get token request from message %s, error %s", message.GetID(), err)
-		return "", "", ""
-	}
-	if err = json.Unmarshal(content, &tokenReq); err != nil {
-		klog.Errorf("failed to unmarshal token request from message %s, error %s", message.GetID(), err)
 		return "", "", ""
 	}
 
@@ -105,7 +100,19 @@ func parseResource(message *model.Message) (string, string, string) {
 		klog.Errorf("failed to get resource %s name and namespace", resource)
 		return "", "", ""
 	}
-	return client.KeyFunc(trTokens[2], trTokens[0], &tokenReq), resType, ""
+	return client.KeyFunc(trTokens[2], trTokens[0], tokenReq), resType, ""
+}
+
+func tokenRequestFrom(message *model.Message) (*authenticationv1.TokenRequest, error) {
+	content, err := message.GetContentData()
+	if err != nil {
+		return nil, err
+	}
+	tokenReq := &authenticationv1.TokenRequest{}
+	if err := json.Unmarshal(content, tokenReq); err != nil {
+		return nil, err
+	}
+	return tokenReq, nil
 }
 
 // is resource type require remote query
@@ -129,20 +136,7 @@ func (m *metaManager) handleMessage(message *model.Message) error {
 	resKey, resType, _ := parseResource(message)
 	switch message.GetOperation() {
 	case model.InsertOperation, model.UpdateOperation, model.PatchOperation, model.ResponseOperation:
-		content, err := message.GetContentData()
-		if err != nil {
-			klog.Errorf("get message content data failed, message: %s, error: %s", msgDebugInfo(message), err)
-			return fmt.Errorf("get message content data failed, error: %s", err)
-		}
-		meta := &models.Meta{
-			Key:   resKey,
-			Type:  resType,
-			Value: string(content)}
-		err = m.metaService.InsertOrUpdate(meta)
-		if err != nil {
-			klog.Errorf("insert or update meta failed, message: %s, error: %v", msgDebugInfo(message), err)
-			return fmt.Errorf("insert or update meta failed, %s", err)
-		}
+		return m.storeMessage(resKey, resType, message)
 	case model.DeleteOperation:
 		if resType == model.ResourceTypePod {
 			err := processDeletePodDB(*message, m.metaService)
@@ -157,6 +151,24 @@ func (m *metaManager) handleMessage(message *model.Message) error {
 				return fmt.Errorf("delete meta failed, %s", err)
 			}
 		}
+	}
+	return nil
+}
+
+func (m *metaManager) storeMessage(resKey, resType string, message *model.Message) error {
+	content, err := message.GetContentData()
+	if err != nil {
+		klog.Errorf("get message content data failed, message: %s, error: %s", msgDebugInfo(message), err)
+		return fmt.Errorf("get message content data failed, error: %s", err)
+	}
+	meta := &models.Meta{
+		Key:   resKey,
+		Type:  resType,
+		Value: string(content)}
+	err = m.metaService.InsertOrUpdate(meta)
+	if err != nil {
+		klog.Errorf("insert or update meta failed, message: %s, error: %v", msgDebugInfo(message), err)
+		return fmt.Errorf("insert or update meta failed, %s", err)
 	}
 	return nil
 }
@@ -401,12 +413,33 @@ func (m *metaManager) processRemote(message model.Message) {
 			klog.V(4).Infof("process remote objResp: %+v", mapContent["Object"])
 			respDB.Content = mapContent["Object"]
 		}
-		if err := m.handleMessage(&respDB); err != nil {
+		if err := m.storeReply(&message, &respDB); err != nil {
 			feedbackError(err, message)
 			return
 		}
 		feedbackResponse(&message, originalID, &resp)
 	}()
+}
+
+// storeReply stores the reply to a remote request. The key of a service account token comes from
+// the spec kubelet asked for, because the API server fills in default audiences in the reply.
+// A token reply with no token or expiry, such as a refusal, is not stored.
+func (m *metaManager) storeReply(req, reply *model.Message) error {
+	tokens := strings.Split(req.GetResource(), constants.ResourceSep)
+	if len(tokens) != 3 || tokens[1] != model.ResourceTypeServiceAccountToken {
+		return m.handleMessage(reply)
+	}
+	asked, err := tokenRequestFrom(req)
+	if err != nil {
+		return fmt.Errorf("get token request failed: %v", err)
+	}
+	got, err := tokenRequestFrom(reply)
+	if err != nil || got.Status.Token == "" || got.Status.ExpirationTimestamp.IsZero() {
+		klog.Warningf("reply without a usable token is not stored, req[%s], err: %v", msgDebugInfo(req), err)
+		return nil
+	}
+	asked.Status = got.Status
+	return m.storeMessage(client.KeyFunc(tokens[2], tokens[0], asked), tokens[1], reply)
 }
 
 func isObjectResp(data map[string]interface{}) bool {
