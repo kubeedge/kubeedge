@@ -17,7 +17,6 @@ limitations under the License.
 package handlerfactory
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -93,25 +92,35 @@ func (f *Factory) Logs(request *request.RequestInfo) http.Handler {
 			}
 		} else {
 			// Logs are streamed
-			w.Header().Set("Content-Type", "text/plain")
-			w.Header().Set("Transfer-Encoding", "chunked")
-			w.WriteHeader(http.StatusOK)
-
 			flusher, ok := w.(http.Flusher)
 			if !ok {
 				http.Error(w, "Streaming not supported", http.StatusInternalServerError)
 				return
 			}
 
-			scanner := bufio.NewScanner(res.Body)
-			for scanner.Scan() {
-				fmt.Fprintln(w, scanner.Text())
-				flusher.Flush()
-			}
+			w.Header().Set("Content-Type", "text/plain")
+			w.Header().Set("Transfer-Encoding", "chunked")
+			w.WriteHeader(http.StatusOK)
 
-			if err := scanner.Err(); err != nil {
-				http.Error(w, fmt.Sprintf("Error reading logs: %v", err), http.StatusInternalServerError)
-				return
+			// Copy the stream as it is rather than line by line, so lines of any
+			// length and their line endings reach the client unchanged.
+			buf := make([]byte, 32*1024)
+			for {
+				n, err := res.Body.Read(buf)
+				if n > 0 {
+					if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+						klog.Warningf("[metaserver/logs] failed to write logs: %v", writeErr)
+						return
+					}
+					flusher.Flush()
+				}
+				if err != nil {
+					// The status line has been sent, so an error can only be logged.
+					if err != io.EOF {
+						klog.Warningf("[metaserver/logs] failed to read logs: %v", err)
+					}
+					return
+				}
 			}
 		}
 	})

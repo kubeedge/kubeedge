@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
@@ -43,6 +44,7 @@ func TestLogs(t *testing.T) {
 		isGetLogsFail          bool
 		isUnexpectedStatusCode bool
 		isStreamingErr         bool
+		followBody             string
 	}
 
 	cases := testCase{}
@@ -67,6 +69,12 @@ func TestLogs(t *testing.T) {
 		}
 
 		if cases.queryParams == "follow=true" {
+			if cases.followBody != "" {
+				return &types.LogsResponse{}, &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(bytes.NewBufferString(cases.followBody)),
+				}
+			}
 			if cases.isStreamingErr {
 				return &types.LogsResponse{}, &http.Response{
 					StatusCode: http.StatusOK,
@@ -116,6 +124,19 @@ func TestLogs(t *testing.T) {
 			},
 			expectedStatus: http.StatusOK,
 			expectedBody:   "log line 1\nlog line 2\n",
+		},
+		{
+			name: "Logs(follow) keeps long lines and line endings",
+			cases: testCase{
+				requestInfo: &request.RequestInfo{
+					Name:      "test-pod",
+					Namespace: "default",
+				},
+				queryParams: "follow=true",
+				followBody:  strings.Repeat("x", 100*1024) + "\nwindows line\r\nno trailing newline",
+			},
+			expectedStatus: http.StatusOK,
+			expectedBody:   strings.Repeat("x", 100*1024) + "\nwindows line\r\nno trailing newline",
 		},
 		{
 			name: "Logs with get logs fail",
