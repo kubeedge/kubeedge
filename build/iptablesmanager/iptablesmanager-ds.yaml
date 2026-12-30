@@ -15,7 +15,7 @@ spec:
       labels:
         app: iptables-manager
     spec:
-      serviceAccount: iptables-manager-sa
+      serviceAccountName: iptables-manager-sa
       hostNetwork: true
       affinity:
         nodeAffinity:

@@ -37,7 +37,7 @@ spec:
       {{- with .Values.cloudCore.tolerations }}
       tolerations: {{ toYaml . | nindent 8 }}
       {{- end }}
-      serviceAccount: cloudcore
+      serviceAccountName: cloudcore
       {{- with .Values.cloudCore.image.pullSecrets }} 
       imagePullSecrets: {{ toYaml . | nindent 8 }} 
       {{- end }}  

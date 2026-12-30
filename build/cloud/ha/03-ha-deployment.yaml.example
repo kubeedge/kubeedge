@@ -79,7 +79,6 @@ spec:
                 fieldRef:
                   fieldPath: metadata.namespace
       restartPolicy: Always
-      serviceAccount: cloudcore
       serviceAccountName: cloudcore
       volumes:
         - name: conf

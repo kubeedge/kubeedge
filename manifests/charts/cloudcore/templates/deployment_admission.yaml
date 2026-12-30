@@ -30,7 +30,7 @@ spec:
       {{- with .Values.admission.tolerations }}
       tolerations: {{ toYaml . | nindent 8 }}
       {{- end }}
-      serviceAccount: kubeedge-admission
+      serviceAccountName: kubeedge-admission
       {{- with .Values.admission.image.pullSecrets }} 
       imagePullSecrets: {{ toYaml . | nindent 8 }} 
       {{- end }}
