@@ -171,12 +171,12 @@ func dealDeviceAttrUpdate(context *dtcontext.DTContext, resource string, msg int
 	deviceID := resource
 
 	context.Lock(deviceID)
+	defer context.Unlock(deviceID)
 	if _, err = UpdateDeviceAttr(context, deviceID, updatedDevice.Attributes,
 		dttype.BaseMessage{EventID: updatedDevice.EventID}, 0); err != nil {
 		// TODO: handle error
 		klog.Error(err)
 	}
-	context.Unlock(deviceID)
 	return nil
 }
 
