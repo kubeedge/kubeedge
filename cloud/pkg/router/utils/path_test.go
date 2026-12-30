@@ -42,6 +42,21 @@ func TestPathMatch(t *testing.T) {
 	AssertTrue(t, !IsMatch(rule, req), "7")
 }
 
+func TestPathMatchQuotesRuleMetacharacters(t *testing.T) {
+	// A rule path is matched literally. Regular expression metacharacters in it
+	// must not turn the rule of one namespace into a pattern that also matches
+	// the REST endpoint of another namespace.
+	req := "/fakenodeid/tenant-a/svc"
+
+	AssertTrue(t, !IsMatch("/tenant-b/x|", req), "1")
+	AssertTrue(t, !IsMatch("/tenant-b/x|/tenant-a/svc", req), "2")
+	AssertTrue(t, !IsMatch("/tenant-a/s.c", req), "3")
+
+	// Literal paths and {} placeholders keep matching.
+	AssertTrue(t, IsMatch("/tenant-a/svc", req), "4")
+	AssertTrue(t, IsMatch("/tenant-a/{name}", req), "5")
+}
+
 func TestRuleContains(t *testing.T) {
 	cases := []struct {
 		name      string
