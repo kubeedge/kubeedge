@@ -174,6 +174,37 @@ func TestExecConnection_write2CloudStream(t *testing.T) {
 	assert.Equal(1, len(stop))
 }
 
+// Output that is still unread when edged closes the connection can be lost, so it has to be read in large chunks.
+func TestWrite2CloudStreamReadsLargeChunks(t *testing.T) {
+	output := bytes.Repeat([]byte("0123456789abcdef"), 64*1024/16)
+	write2CloudStream := map[string]func(SafeWriteTunneler, net.Conn, chan struct{}){
+		"exec":   (&EdgedExecConnection{MessID: 100}).write2CloudStream,
+		"attach": (&EdgedAttachConnection{MessID: 100}).write2CloudStream,
+	}
+	for name, write := range write2CloudStream {
+		t.Run(name, func(t *testing.T) {
+			tunnel := &copyTunneler{}
+			write(tunnel, &execMockConn{ReadData: output}, make(chan struct{}, 1))
+
+			assert.Equal(t, output, tunnel.data)
+			assert.Equal(t, 2, tunnel.messages)
+		})
+	}
+}
+
+// copyTunneler copies the data of the messages, because the sender reuses its buffer.
+type copyTunneler struct {
+	MockTunneler
+	data     []byte
+	messages int
+}
+
+func (c *copyTunneler) WriteMessage(msg *Message) error {
+	c.data = append(c.data, msg.Data...)
+	c.messages++
+	return nil
+}
+
 func TestExecConnection_write2CloudStream_ReadError(t *testing.T) {
 	assert := assert.New(t)
 

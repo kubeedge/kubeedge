@@ -94,9 +94,9 @@ func (ah *EdgedAttachConnection) write2CloudStream(tunnel SafeWriteTunneler, con
 		stop <- struct{}{}
 	}()
 
-	var data [256]byte
+	data := make([]byte, outputBufferSize)
 	for {
-		n, err := con.Read(data[:])
+		n, err := con.Read(data)
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
 				klog.Errorf("%v failed to read attach data, err:%v", ah.String(), err)
