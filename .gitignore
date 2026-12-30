@@ -21,3 +21,6 @@ build/edge/tmp
 
 coverage.out
 go.work.sum
+
+# cloned by tests/scripts/generate_mapper.sh
+/modbus/
