@@ -463,7 +463,13 @@ func (r *REST) Logs(ctx context.Context, logsInfo common.LogsInfo) (*types.LogsR
 		container = containers[0].Metadata.Name
 	}
 
-	req := restful.LogsRequest(nameSpace, podName, container, logsInfo)
+	req, err := restful.LogsRequest(nameSpace, podName, container, logsInfo)
+	if err != nil {
+		errMessage := fmt.Sprintf("failed to get logs for container %s for pod \"/%s/%s\" with err:%v", container, nameSpace, podName, err)
+		klog.Warningf("[metaserver/logs] %v", errMessage)
+		logsResponse.ErrMessages = append(logsResponse.ErrMessages, errMessage)
+		return logsResponse, nil
+	}
 	res, err := req.RestfulRequest()
 	if err != nil {
 		errMessage := fmt.Sprintf("failed to get logs for container %s for pod \"/%s/%s\" with err:%v", container, nameSpace, podName, err)

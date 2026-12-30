@@ -38,15 +38,19 @@ type Request struct {
 	Body   io.Reader
 }
 
-func LogsRequest(namespace string, podName string, containerName string, logsInfo common.LogsInfo) *Request {
+func LogsRequest(namespace string, podName string, containerName string, logsInfo common.LogsInfo) (*Request, error) {
 	queryString, err := structToQueryString(logsInfo)
 	if err != nil {
-		return nil
+		return nil, err
+	}
+	path := CONTAINERLOGS + "/" + namespace + "/" + podName + "/" + containerName
+	if queryString != "" {
+		path += "?" + queryString
 	}
 	return &Request{
 		Method: http.MethodGet,
-		Path:   "/" + CONTAINERLOGS + "/" + namespace + "/" + podName + "/" + containerName + "?" + queryString,
-	}
+		Path:   path,
+	}, nil
 }
 
 // structToQueryString converts a struct to a query string
