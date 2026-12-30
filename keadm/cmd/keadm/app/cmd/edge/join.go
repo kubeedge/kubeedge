@@ -54,6 +54,17 @@ keadm join --cloudcore-ipport=10.20.30.40:10000 --edgenode-name=testing123 --kub
 
 var edgeCoreConfig *v1alpha2.EdgeCoreConfig
 
+// checkSets returns the error that applying the --set values to the config would return.
+func checkSets(sets []string) error {
+	config := v1alpha2.NewDefaultEdgeCoreConfig()
+	for _, set := range sets {
+		if err := util.ParseSet(config, set); err != nil {
+			return fmt.Errorf("invalid --set value: %w", err)
+		}
+	}
+	return nil
+}
+
 func NewEdgeJoin() *cobra.Command {
 	joinOptions := newOption()
 	step := common.NewStep()
@@ -64,6 +75,10 @@ func NewEdgeJoin() *cobra.Command {
 		Example:      edgeJoinExample,
 		SilenceUsage: true,
 		PreRunE: func(_ *cobra.Command, _ []string) error {
+			// A failure after the join has started leaves files that block the next join.
+			if err := checkSets(joinOptions.Sets); err != nil {
+				return err
+			}
 			if joinOptions.PreRun != "" {
 				step.Printf("Executing pre-run script: %s\n", joinOptions.PreRun)
 				if err := util.RunScript(joinOptions.PreRun); err != nil {
