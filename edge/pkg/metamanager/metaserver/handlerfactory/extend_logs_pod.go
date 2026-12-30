@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/klog/v2"
@@ -58,14 +59,24 @@ func (f *Factory) Logs(request *request.RequestInfo) http.Handler {
 
 		logsResponse, res := f.storage.Logs(req.Context(), logsInfo)
 		if res == nil {
-			http.Error(w, "Failed to get logs from edged", http.StatusInternalServerError)
+			errMessage := "Failed to get logs from edged"
+			if len(logsResponse.ErrMessages) > 0 {
+				errMessage += ": " + strings.Join(logsResponse.ErrMessages, "; ")
+			}
+			http.Error(w, errMessage, http.StatusInternalServerError)
 			return
 		}
 
 		defer res.Body.Close()
 
 		if res.StatusCode != http.StatusOK {
-			http.Error(w, fmt.Sprintf("Unexpected status code from edged: %d", res.StatusCode), http.StatusInternalServerError)
+			errMessage := fmt.Sprintf("Unexpected status code from edged: %d", res.StatusCode)
+			if body, err := io.ReadAll(res.Body); err == nil {
+				if reason := strings.TrimSpace(string(body)); reason != "" {
+					errMessage += ": " + reason
+				}
+			}
+			http.Error(w, errMessage, http.StatusInternalServerError)
 			return
 		}
 

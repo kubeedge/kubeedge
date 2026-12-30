@@ -43,6 +43,8 @@ func TestLogs(t *testing.T) {
 		isGetLogsFail          bool
 		isUnexpectedStatusCode bool
 		isStreamingErr         bool
+		errMessages            []string
+		edgedErrBody           string
 	}
 
 	cases := testCase{}
@@ -56,13 +58,13 @@ func TestLogs(t *testing.T) {
 		if cases.isGetLogsFail {
 			return &types.LogsResponse{
 				LogMessages: []string{},
-				ErrMessages: []string{"failed to get logs for container"},
+				ErrMessages: cases.errMessages,
 			}, nil
 		}
 		if cases.isUnexpectedStatusCode {
 			return &types.LogsResponse{}, &http.Response{
 				StatusCode: http.StatusInternalServerError,
-				Body:       io.NopCloser(bytes.NewBufferString("")),
+				Body:       io.NopCloser(bytes.NewBufferString(cases.edgedErrBody)),
 			}
 		}
 
@@ -126,6 +128,20 @@ func TestLogs(t *testing.T) {
 				},
 				queryParams:   "",
 				isGetLogsFail: true,
+				errMessages:   []string{"failed to get logs for container"},
+			},
+			expectedStatus: http.StatusInternalServerError,
+			expectedBody:   "Failed to get logs from edged: failed to get logs for container\n",
+		},
+		{
+			name: "Logs with get logs fail and no error messages",
+			cases: testCase{
+				requestInfo: &request.RequestInfo{
+					Name:      "test-pod",
+					Namespace: "default",
+				},
+				queryParams:   "",
+				isGetLogsFail: true,
 			},
 			expectedStatus: http.StatusInternalServerError,
 			expectedBody:   "Failed to get logs from edged\n",
@@ -142,6 +158,20 @@ func TestLogs(t *testing.T) {
 			},
 			expectedStatus: http.StatusInternalServerError,
 			expectedBody:   fmt.Sprintf("Unexpected status code from edged: %d\n", http.StatusInternalServerError),
+		},
+		{
+			name: "Logs with unexpected status code and error body",
+			cases: testCase{
+				requestInfo: &request.RequestInfo{
+					Name:      "test-pod",
+					Namespace: "default",
+				},
+				queryParams:            "",
+				isUnexpectedStatusCode: true,
+				edgedErrBody:           "pod \"test-pod\" does not exist\n",
+			},
+			expectedStatus: http.StatusInternalServerError,
+			expectedBody:   fmt.Sprintf("Unexpected status code from edged: %d: pod \"test-pod\" does not exist\n", http.StatusInternalServerError),
 		},
 		{
 			name: "Logs with streaming error",
