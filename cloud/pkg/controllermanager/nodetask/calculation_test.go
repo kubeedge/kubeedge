@@ -65,6 +65,33 @@ func TestCalculateStatusWithCounts(t *testing.T) {
 			wantStatus:          operationsv1alpha2.JobPhaseFailure,
 		},
 		{
+			name:       "default failureTolerate, failure ratio below 0.005",
+			total:      201,
+			fail:       1,
+			wantStatus: operationsv1alpha2.JobPhaseFailure,
+		},
+		{
+			name:                "zero failureTolerate, failure ratio below 0.005",
+			total:               1000,
+			fail:                4,
+			failureTolerateSpec: "0",
+			wantStatus:          operationsv1alpha2.JobPhaseFailure,
+		},
+		{
+			name:                "partial error, equal to the ratio",
+			total:               1000,
+			fail:                100,
+			failureTolerateSpec: "0.1",
+			wantStatus:          operationsv1alpha2.JobPhaseCompleted,
+		},
+		{
+			name:                "partial error, just outside the ratio",
+			total:               1000,
+			fail:                104,
+			failureTolerateSpec: "0.1",
+			wantStatus:          operationsv1alpha2.JobPhaseFailure,
+		},
+		{
 			name:                "all success",
 			total:               10,
 			fail:                0,
