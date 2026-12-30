@@ -64,19 +64,14 @@ func (sm *Manager) AddSession(session *NodeSession) {
 
 // DeleteSession delete the node session from session manager
 func (sm *Manager) DeleteSession(session *NodeSession) {
-	cacheSession, exist := sm.GetSession(session.nodeID)
-	if !exist {
-		klog.Warningf("session not found for node %s", session.nodeID)
+	// Remove the entry only if it still holds this session. When the node disconnects
+	// and quickly reconnects, AddSession can store the new session between a separate
+	// load and delete, and the delete would then remove the new session.
+	if !sm.NodeSessions.CompareAndDelete(session.nodeID, session) {
+		klog.Warningf("session for node %s not found or already replaced", session.nodeID)
 		return
 	}
 
-	// This usually happens when the node is disconnect then quickly reconnect
-	if cacheSession != session {
-		klog.Warningf("the session %s already deleted", session.nodeID)
-		return
-	}
-
-	sm.NodeSessions.Delete(session.nodeID)
 	monitor.ConnectedNodes.Set(float64(atomic.AddInt32(&sm.NodeNumber, -1)))
 }
 

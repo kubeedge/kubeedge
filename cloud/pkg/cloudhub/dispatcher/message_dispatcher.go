@@ -521,19 +521,12 @@ func (md *messageDispatcher) AddNodeMessagePool(nodeID string, pool *common.Node
 }
 
 func (md *messageDispatcher) DeleteNodeMessagePool(nodeID string, pool *common.NodeMessagePool) {
-	nsp, exist := md.NodeMessagePools.Load(nodeID)
-	if !exist {
-		klog.Warningf("message pool not found for node %s", nodeID)
-		return
+	// Remove the entry only if it still holds this pool. When the node disconnects and
+	// quickly reconnects, AddNodeMessagePool can store the new pool between a separate
+	// load and delete, and the delete would then remove the new pool.
+	if !md.NodeMessagePools.CompareAndDelete(nodeID, pool) {
+		klog.Warningf("message pool for node %s not found or already replaced", nodeID)
 	}
-
-	// This usually happens when the node is disconnect then quickly reconnect
-	if nsp.(*common.NodeMessagePool) != pool {
-		klog.Warningf("the message pool %s already deleted", nodeID)
-		return
-	}
-
-	md.NodeMessagePools.Delete(nodeID)
 }
 
 func (md *messageDispatcher) Publish(msg *beehivemodel.Message) error {

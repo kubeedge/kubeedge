@@ -19,6 +19,7 @@ package dispatcher
 import (
 	"fmt"
 	"reflect"
+	"sync"
 	"testing"
 
 	"github.com/golang/mock/gomock"
@@ -403,5 +404,34 @@ func TestDeleteNodeMessagePool(t *testing.T) {
 	_, exist := dispatcher.NodeMessagePools.Load(tf.TestNodeID)
 	if exist {
 		t.Errorf("expected pool not exist but got it")
+	}
+}
+
+// TestDeleteNodeMessagePoolDuringReconnect races the cleanup of a node's old message pool
+// against AddNodeMessagePool for its new pool, as happens when a node reconnects.
+// Whichever runs first, the new pool must stay registered.
+func TestDeleteNodeMessagePoolDuringReconnect(t *testing.T) {
+	for i := 0; i < 500; i++ {
+		dispatcher := &messageDispatcher{}
+		oldPool := common.InitNodeMessagePool(tf.TestNodeID)
+		newPool := common.InitNodeMessagePool(tf.TestNodeID)
+		dispatcher.AddNodeMessagePool(tf.TestNodeID, oldPool)
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			dispatcher.DeleteNodeMessagePool(tf.TestNodeID, oldPool)
+		}()
+		go func() {
+			defer wg.Done()
+			dispatcher.AddNodeMessagePool(tf.TestNodeID, newPool)
+		}()
+		wg.Wait()
+
+		actual, exist := dispatcher.NodeMessagePools.Load(tf.TestNodeID)
+		if !exist || actual != newPool {
+			t.Fatalf("iteration %d: the new pool was removed by the cleanup of the old one", i)
+		}
 	}
 }
