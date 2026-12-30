@@ -363,4 +363,13 @@ func (nodeUpgradeJobActionHandler) reportActionStatus(jobname, nodename, action 
 		body.Succ = true
 	}
 	message.ReportNodeTaskStatus(res, body)
+
+	// The upgrade has not started, so the rollback is not run. The cloud waits for its result to
+	// end the task of the node, and takes a successful one for a successful task.
+	if action == string(operationsv1alpha2.NodeUpgradeJobActionUpgrade) &&
+		resp.Error() != nil && resp.NeedInterrupt() {
+		body.Action = string(operationsv1alpha2.NodeUpgradeJobActionRollBack)
+		body.Reason = "nothing to roll back, the upgrade has not started: " + body.Reason
+		message.ReportNodeTaskStatus(res, body)
+	}
 }

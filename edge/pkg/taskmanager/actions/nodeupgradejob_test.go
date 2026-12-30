@@ -19,6 +19,7 @@ package actions
 import (
 	"context"
 	"errors"
+	"os"
 	"reflect"
 	"testing"
 
@@ -266,6 +267,43 @@ func TestNodeUpgradeJobBackup(t *testing.T) {
 		resp := h.backup(ctx, "", "", specser)
 		require.ErrorContains(t, resp.Error(), "keadm backup failed")
 	})
+}
+
+func TestNodeUpgradeJobUpgradeNotStarted(t *testing.T) {
+	const valid = `{"version":"v1.21.0"}`
+	for _, c := range []struct{ name, spec, want string }{
+		{"version", `{"version":"1.21.0"}`, "invalid version 1.21.0"},
+		{"image", `{"version":"v1.21.0","image":"a b"}`, "invalid image repo a b"},
+		{"log file", valid, "failed to open keadm log file: test error"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var reported []string
+			patches := gomonkey.NewPatches()
+			defer patches.Reset()
+			patches.ApplyFunc(options.GetEdgeCoreConfig, func() *cfgv1alpha2.EdgeCoreConfig {
+				return &cfgv1alpha2.EdgeCoreConfig{DataBase: &cfgv1alpha2.DataBase{}}
+			})
+			patches.ApplyFunc(os.OpenFile, func(string, int, os.FileMode) (*os.File, error) {
+				return nil, errors.New("test error")
+			})
+			patches.ApplyMethod(reflect.TypeOf((*execs.Command)(nil)), "Exec",
+				func(cmd *execs.Command) error {
+					t.Errorf("unexpected command %s", cmd.GetCommand())
+					return nil
+				})
+			patches.ApplyMethodFunc(reflect.TypeOf((*dbclient.Upgrade)(nil)), "SaveStarted",
+				func(string, string, *operationsv1alpha2.NodeUpgradeJobSpec) error { return nil })
+			patches.ApplyMethodFunc(reflect.TypeOf((*dbclient.Upgrade)(nil)), "Delete", func() error { return nil })
+			patches.ApplyFunc(message.ReportNodeTaskStatus, func(_ taskmsg.Resource, msg taskmsg.UpstreamMessage) {
+				assert.False(t, msg.Succ)
+				reported = append(reported, msg.Action+": "+msg.Reason)
+			})
+
+			newNodeUpgradeJobRunner().RunAction(context.Background(), "job", "node",
+				string(operationsv1alpha2.NodeUpgradeJobActionUpgrade), []byte(c.spec))
+			assert.Equal(t, []string{"Upgrade: " + c.want, "RollBack: nothing to roll back, the upgrade has not started: " + c.want}, reported)
+		})
+	}
 }
 
 func TestNodeUpgradeJobUpgrade(t *testing.T) {
