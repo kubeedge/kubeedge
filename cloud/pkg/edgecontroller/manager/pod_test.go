@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/tools/cache"
 
@@ -57,6 +58,45 @@ func TestIsPodUpdated(t *testing.T) {
 				TestOldPodObject,
 			},
 			false,
+		},
+		{
+			"TestPodManager_isPodUpdated(): Case 3: ignore status, resourceVersion, generation, and managedFields",
+			args{
+				func() *v1.Pod {
+					p := TestOldPodObject.DeepCopy()
+					p.ResourceVersion = "1"
+					p.Generation = 1
+					p.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "edgecore", Operation: metav1.ManagedFieldsOperationUpdate}}
+					p.Status.Phase = v1.PodPending
+					return p
+				}(),
+				func() *v1.Pod {
+					p := TestOldPodObject.DeepCopy()
+					p.ResourceVersion = "2"
+					p.Generation = 2
+					p.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "cloudcore", Operation: metav1.ManagedFieldsOperationUpdate, Subresource: "status"}}
+					p.Status.Phase = v1.PodRunning
+					return p
+				}(),
+			},
+			false,
+		},
+		{
+			"TestPodManager_isPodUpdated(): Case 4: metadata label change still triggers update",
+			args{
+				func() *v1.Pod {
+					p := TestOldPodObject.DeepCopy()
+					p.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "edgecore"}}
+					return p
+				}(),
+				func() *v1.Pod {
+					p := TestOldPodObject.DeepCopy()
+					p.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "cloudcore"}}
+					p.Labels = map[string]string{"app": "updated"}
+					return p
+				}(),
+			},
+			true,
 		},
 	}
 	for _, tt := range tests {

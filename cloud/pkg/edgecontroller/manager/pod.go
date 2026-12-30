@@ -24,6 +24,7 @@ func isPodUpdated(old v1.Pod, new v1.Pod) bool {
 	// does not care fields
 	old.ObjectMeta.ResourceVersion = new.ObjectMeta.ResourceVersion
 	old.ObjectMeta.Generation = new.ObjectMeta.Generation
+	old.ObjectMeta.ManagedFields = new.ObjectMeta.ManagedFields
 
 	// return true if ObjectMeta or Spec changed, else false
 	return !reflect.DeepEqual(old.ObjectMeta, new.ObjectMeta) || !reflect.DeepEqual(old.Spec, new.Spec)
