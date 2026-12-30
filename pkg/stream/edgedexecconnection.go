@@ -13,6 +13,11 @@ import (
 	"k8s.io/klog/v2"
 )
 
+// outputBufferSize is the size of the buffer for the output of exec and attach.
+// Output that edged can't send before it closes the connection is lost when input arrives after that,
+// so it has to be read fast.
+const outputBufferSize = 32 * 1024
+
 type EdgedExecConnection struct {
 	ReadChan chan *Message `json:"-"`
 	Stop     chan struct{} `json:"-"`
@@ -85,9 +90,9 @@ func (e *EdgedExecConnection) write2CloudStream(tunnel SafeWriteTunneler, con ne
 		stop <- struct{}{}
 	}()
 
-	var data [256]byte
+	data := make([]byte, outputBufferSize)
 	for {
-		n, err := con.Read(data[:])
+		n, err := con.Read(data)
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
 				klog.Errorf("%v failed to read exec data, err:%v", e.String(), err)
