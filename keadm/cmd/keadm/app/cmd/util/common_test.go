@@ -1064,3 +1064,31 @@ func TestDecompressTarGzRejectsPathTraversal(t *testing.T) {
 		})
 	}
 }
+
+func TestCompressReturnsWalkError(t *testing.T) {
+	testDir := t.TempDir()
+	tarPath := filepath.Join(testDir, "archive.tar.gz")
+
+	err := Compress(tarPath, []string{filepath.Join(testDir, "missing")})
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to add")
+	assert.NoFileExists(t, tarPath, "incomplete archive should be removed")
+}
+
+func TestCompressPlainTar(t *testing.T) {
+	testDir := t.TempDir()
+	testFile := filepath.Join(testDir, "testfile.txt")
+	err := os.WriteFile(testFile, []byte("test content"), 0644)
+	assert.NoError(t, err)
+
+	tarPath := filepath.Join(t.TempDir(), "archive.tar")
+	err = Compress(tarPath, []string{testFile})
+	assert.NoError(t, err)
+
+	f, err := os.Open(tarPath)
+	assert.NoError(t, err)
+	defer f.Close()
+	hdr, err := tar.NewReader(f).Next()
+	assert.NoError(t, err)
+	assert.Equal(t, int64(len("test content")), hdr.Size)
+}

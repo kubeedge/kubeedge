@@ -19,8 +19,11 @@ limitations under the License.
 package util
 
 import (
+	"archive/tar"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -1337,4 +1340,90 @@ func TestCommandOthers(t *testing.T) {
 			assert.Equal(t, string(tt.stderr), cmd.GetStdErr())
 		})
 	}
+}
+
+func TestCompressReturnsWriteError(t *testing.T) {
+	if _, err := os.Stat("/dev/full"); err != nil {
+		t.Skip("/dev/full is not available")
+	}
+
+	testFile := filepath.Join(t.TempDir(), "testfile.txt")
+	err := os.WriteFile(testFile, []byte("test content"), 0644)
+	assert.NoError(t, err)
+
+	for _, name := range []string{"archive.tar", "archive.tar.gz"} {
+		t.Run(name, func(t *testing.T) {
+			tarPath := filepath.Join(t.TempDir(), name)
+			assert.NoError(t, os.Symlink("/dev/full", tarPath))
+
+			err := Compress(tarPath, []string{testFile})
+			assert.Error(t, err)
+			_, statErr := os.Lstat(tarPath)
+			assert.True(t, os.IsNotExist(statErr), "incomplete archive should be removed")
+		})
+	}
+}
+
+// A symlinked source file must be archived with the target's content, not
+// dropped. Before the symlink was resolved, the header carried size 0 while
+// the body carried the target's bytes, so Compress failed with
+// "archive/tar: write too long" and removed the whole archive.
+func TestCompressFollowsSymlink(t *testing.T) {
+	testDir := t.TempDir()
+	target := filepath.Join(testDir, "target.txt")
+	content := []byte("symlinked content")
+	assert.NoError(t, os.WriteFile(target, content, 0644))
+
+	link := filepath.Join(testDir, "link.txt")
+	assert.NoError(t, os.Symlink(target, link))
+
+	tarPath := filepath.Join(t.TempDir(), "archive.tar")
+	err := Compress(tarPath, []string{link})
+	assert.NoError(t, err)
+
+	f, err := os.Open(tarPath)
+	assert.NoError(t, err)
+	defer f.Close()
+
+	tr := tar.NewReader(f)
+	hdr, err := tr.Next()
+	assert.NoError(t, err)
+	assert.Equal(t, int64(len(content)), hdr.Size)
+	assert.Equal(t, byte(tar.TypeReg), hdr.Typeflag)
+
+	got, err := io.ReadAll(tr)
+	assert.NoError(t, err)
+	assert.Equal(t, content, got)
+}
+
+// A symlink that cannot be resolved must be skipped, not fail the whole
+// archive, so the rest of the data is still collected.
+func TestCompressSkipsBrokenSymlink(t *testing.T) {
+	testDir := t.TempDir()
+	good := filepath.Join(testDir, "good.txt")
+	assert.NoError(t, os.WriteFile(good, []byte("keep me"), 0644))
+
+	broken := filepath.Join(testDir, "broken.txt")
+	assert.NoError(t, os.Symlink(filepath.Join(testDir, "gone.txt"), broken))
+
+	tarPath := filepath.Join(t.TempDir(), "archive.tar")
+	err := Compress(tarPath, []string{testDir})
+	assert.NoError(t, err)
+
+	f, err := os.Open(tarPath)
+	assert.NoError(t, err)
+	defer f.Close()
+
+	names := map[string]bool{}
+	tr := tar.NewReader(f)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		assert.NoError(t, err)
+		names[filepath.Base(hdr.Name)] = true
+	}
+	assert.True(t, names["good.txt"], "resolvable file should be archived")
+	assert.False(t, names["broken.txt"], "broken symlink should be skipped")
 }
