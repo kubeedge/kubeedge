@@ -8,6 +8,8 @@ import (
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 
 	beehiveContext "github.com/kubeedge/beehive/pkg/core/context"
@@ -378,30 +380,13 @@ func (m *metaManager) processRemote(message model.Message) {
 			return
 		}
 		klog.V(4).Infof("process remote: req[%s], resp[%s]", msgDebugInfo(&message), msgDebugInfo(&resp))
-		content, ok := resp.GetContent().(string)
-		if ok && content == constants.MessageSuccessfulContent {
-			klog.V(4).Infof("process remote successfully")
+		respDB, ok := remoteRespToCache(resp)
+		if !ok {
 			feedbackResponse(&message, originalID, &resp)
 			return
-		}
-		errContent, ok := resp.GetContent().(error)
-		if ok {
-			klog.V(4).Infof("process remote err: %v", errContent)
-			feedbackResponse(&message, originalID, &resp)
-			return
-		}
-		mapContent, ok := resp.GetContent().(map[string]interface{})
-		respDB := resp
-		if ok && isObjectResp(mapContent) {
-			if mapContent["Err"] != nil {
-				klog.V(4).Infof("process remote objResp err: %v", mapContent["Err"])
-				feedbackResponse(&message, originalID, &resp)
-				return
-			}
-			klog.V(4).Infof("process remote objResp: %+v", mapContent["Object"])
-			respDB.Content = mapContent["Object"]
 		}
 		if err := m.handleMessage(&respDB); err != nil {
+			message.BuildHeader(originalID, message.GetParentID(), message.GetTimestamp())
 			feedbackError(err, message)
 			return
 		}
@@ -409,7 +394,36 @@ func (m *metaManager) processRemote(message model.Message) {
 	}()
 }
 
-func isObjectResp(data map[string]interface{}) bool {
+// The reply content is a decoded map over WebSocket and raw bytes over QUIC, so it is checked as JSON.
+func remoteRespToCache(resp model.Message) (model.Message, bool) {
+	content, err := resp.GetContentData()
+	if err != nil {
+		return resp, false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(content, &fields) != nil {
+		return resp, false
+	}
+	if isObjectResp(fields) {
+		if string(fields["Err"]) != "null" {
+			klog.V(4).Infof("process remote objResp err: %s", fields["Err"])
+			return resp, false
+		}
+		resp.Content = []byte(fields["Object"])
+		return resp, true
+	}
+	resp.Content = content
+	var status metav1.Status
+	if json.Unmarshal(fields["ErrStatus"], &status) == nil && status.Status == metav1.StatusFailure {
+		klog.V(4).Infof("process remote err: %s", status.Message)
+		return resp, apierrors.IsNotFound(&apierrors.StatusError{ErrStatus: status})
+	}
+	// The cloud sets the kind of every object it returns, so anything else is an error.
+	var kind string
+	return resp, json.Unmarshal(fields["kind"], &kind) == nil && kind != ""
+}
+
+func isObjectResp(data map[string]json.RawMessage) bool {
 	_, ok := data["Object"]
 	if !ok {
 		return false
