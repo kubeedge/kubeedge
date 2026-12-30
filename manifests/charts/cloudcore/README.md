@@ -4,13 +4,21 @@ Visit https://github.com/kubeedge/kubeedge for more information.
 
 ## Install examples
 
-```
-helm upgrade --install cloudcore ./cloudcore --namespace kubeedge --create-namespace -f ./cloudcore/values.yaml --set cloudCore.modules.cloudHub.advertiseAddress[0]=192.168.88.6
+Run this command from the root of your KubeEdge checkout. Replace `192.168.88.6` with a CloudCore IP address that the edge nodes can reach.
+
+```bash
+helm upgrade --install cloudcore ./manifests/charts/cloudcore \
+  --namespace kubeedge --create-namespace \
+  --set 'cloudCore.modules.cloudHub.advertiseAddress[0]=192.168.88.6'
 ```
 
-> Note that the parameter `cloudCore.modules.cloudHub.advertiseAddress` is indispensable to start the KubeEdge cloudcore component on the cloud side.
+To preview the manifests locally without accessing a cluster, run:
 
-> Add `--dry-run` if only for testing purposes.
+```bash
+helm template cloudcore ./manifests/charts/cloudcore \
+  --namespace kubeedge \
+  --set 'cloudCore.modules.cloudHub.advertiseAddress[0]=192.168.88.6'
+```
 
 ## Custom Values
 
@@ -19,7 +27,7 @@ helm upgrade --install cloudcore ./cloudcore --namespace kubeedge --create-names
 - `cloudCore.modules.cloudHub.advertiseAddress`, defines the unmissable public IPs which can be accessed by edge nodes.
 - `cloudCore.modules.cloudHub.dnsNames`, defines the domain names which can be accessed by edge nodes.
 - `cloudCore.hostNetWork`, default `true`, which shares the host network, used for setting the forward iptables rules on the host.
-- `cloudCore.image.repository`, default `kubeedge`, defines the image repo.
+- `cloudCore.image.repository`, default `kubeedge/cloudcore`, defines the CloudCore image repository.
 - `cloudCore.image.tag`, default `v1.23.0`, defines the image tag.
 - `cloudCore.image.pullPolicy`, default `IfNotPresent`, defines the policies to pull images.
 - `cloudCore.image.pullSecrets`, defines the secrets to pull images.
@@ -46,7 +54,8 @@ helm upgrade --install cloudcore ./cloudcore --namespace kubeedge --create-names
 - `iptablesManager.enable`,  default `true`
 - `iptablesManager.mode`,  default `external`, can be modified to `internal`. The external mode will set up a iptables manager component which shares the host network.
 - `iptablesManager.framework`,  default `legacy`, can be modified to `nft`. Iptables of different frameworks are not compatible in the same network environment and need to be configured according to the operating environment.
-- `iptablesManager.image.repository`, default `kubeedge`, defines the image repo.
+- `iptablesManager.image.repository`, default `kubeedge/iptables-manager`, defines the image repository for the `legacy` framework.
+- `iptablesManager.image.nftRepository`, default `kubeedge/iptables-manager-nft`, defines the image repository for the `nft` framework.
 - `iptablesManager.image.tag`, default `v1.23.0`, defines the image tag.
 - `iptablesManager.image.pullPolicy`, default `IfNotPresent`, defines the policies to pull images.
 - `iptablesManager.image.pullSecrets`, defines the secrets to pull images.
