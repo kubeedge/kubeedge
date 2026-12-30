@@ -17,13 +17,14 @@ limitations under the License.
 package config
 
 import (
-	"encoding/pem"
-	"os"
+	"errors"
+	"io/fs"
 	"sync"
 
 	"k8s.io/klog/v2"
 
 	"github.com/kubeedge/api/apis/componentconfig/cloudcore/v1alpha1"
+	"github.com/kubeedge/kubeedge/pkg/security/certs"
 )
 
 var Config Configure
@@ -42,26 +43,9 @@ func InitConfigure(stream *v1alpha1.CloudStream) {
 			CloudStream: *stream,
 		}
 
-		ca, err := os.ReadFile(stream.TLSTunnelCAFile)
-		if err == nil {
-			block, _ := pem.Decode(ca)
-			ca = block.Bytes
-		}
-		if ca != nil {
-			Config.Ca = ca
-		}
-
-		cert, err := os.ReadFile(stream.TLSTunnelCertFile)
-		if err == nil {
-			block, _ := pem.Decode(cert)
-			cert = block.Bytes
-		}
-
-		key, err := os.ReadFile(stream.TLSTunnelPrivateKeyFile)
-		if err == nil {
-			block, _ := pem.Decode(key)
-			key = block.Bytes
-		}
+		Config.Ca = readPEMFile(stream.TLSTunnelCAFile)
+		cert := readPEMFile(stream.TLSTunnelCertFile)
+		key := readPEMFile(stream.TLSTunnelPrivateKeyFile)
 
 		if cert != nil && key != nil {
 			Config.Cert = cert
@@ -70,4 +54,17 @@ func InitConfigure(stream *v1alpha1.CloudStream) {
 			klog.Exit("Both of tunnelCert and key should be specified!")
 		}
 	})
+}
+
+// readPEMFile returns the DER bytes of a tunnel certificate or key file, or nil
+// if the file cannot be loaded, in which case the CloudHub ones are used.
+func readPEMFile(file string) []byte {
+	block, err := certs.ReadPEMFile(file)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			klog.Warningf("failed to load the tunnel file %s, err: %v", file, err)
+		}
+		return nil
+	}
+	return block.Bytes
 }
