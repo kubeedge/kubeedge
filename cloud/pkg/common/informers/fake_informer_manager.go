@@ -58,7 +58,7 @@ func NewFakeInformerManager() Manager {
 		kubeEdgeClient:          kubeEdgeClient,
 		informersByGVR:          make(map[schema.GroupVersionResource]*InformerPair),
 		kubeEdgeInformerFactory: crdinformers.NewSharedInformerFactory(kubeEdgeClient, 0),
-		kubeInformerFactory:     k8sinformer.NewSharedInformerFactory(kubeClient, 0),
+		kubeInformerFactory:     newKubeInformerFactory(kubeClient),
 		dynamicInformerFactory:  dynamicinformer.NewFilteredDynamicSharedInformerFactory(dynamicClient, 0, v1.NamespaceAll, nil),
 	}
 }

@@ -125,6 +125,34 @@ func TestSetMetaType(t *testing.T) {
 	}
 }
 
+// TestSetMetaTypeKeepsSharedUnstructured models dynamiccontroller's event handler, which calls
+// SetMetaType on informer-cache objects that cloudhub may read at the same time.
+// Run it with -race: a write into the object's map is a data race.
+func TestSetMetaTypeKeepsSharedUnstructured(t *testing.T) {
+	cached := &unstructured.Unstructured{}
+	cached.SetAPIVersion("crd.projectcalico.org/v1")
+	cached.SetKind("IPAMBlock")
+	cached.SetName("10-64-0-0-26")
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 1000; i++ {
+			_ = cached.GetDeletionTimestamp()
+		}
+	}()
+	for i := 0; i < 1000; i++ {
+		if err := SetMetaType(cached); err != nil {
+			t.Fatalf("SetMetaType() error = %v", err)
+		}
+	}
+	<-done
+
+	if got := cached.GroupVersionKind(); got.Kind != "IPAMBlock" || got.GroupVersion().String() != "crd.projectcalico.org/v1" {
+		t.Errorf("kind = %v, want crd.projectcalico.org/v1 IPAMBlock", got)
+	}
+}
+
 func TestUnsafeKindToResource(t *testing.T) {
 	type args struct {
 		k string

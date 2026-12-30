@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic/dynamicinformer"
 	k8sinformer "k8s.io/client-go/informers"
@@ -38,6 +39,7 @@ import (
 	beehiveContext "github.com/kubeedge/beehive/pkg/core/context"
 	"github.com/kubeedge/kubeedge/cloud/pkg/common/client"
 	"github.com/kubeedge/kubeedge/common/constants"
+	"github.com/kubeedge/kubeedge/pkg/metaserver/util"
 )
 
 var (
@@ -142,7 +144,7 @@ func GetInformersManager() Manager {
 			customInformers:         make(map[string]cache.SharedIndexInformer),
 			informersByGVR:          make(map[schema.GroupVersionResource]*InformerPair),
 			kubeEdgeInformerFactory: edgeinformers.NewSharedInformerFactory(client.GetCRDClient(), 0),
-			kubeInformerFactory:     k8sinformer.NewSharedInformerFactory(client.GetKubeClient(), 0),
+			kubeInformerFactory:     newKubeInformerFactory(client.GetKubeClient()),
 			dynamicInformerFactory:  dynamicinformer.NewFilteredDynamicSharedInformerFactory(client.GetDynamicClient(), 0, v1.NamespaceAll, nil),
 		}
 	})
@@ -169,8 +171,28 @@ func (ifs *informers) EdgeNode() cache.SharedIndexInformer {
 			options.LabelSelector = selector.String()
 		}
 		lw := cache.NewFilteredListWatchFromClient(ifs.kubeClient.CoreV1().RESTClient(), "nodes", v1.NamespaceAll, optionModifier)
-		return cache.NewSharedIndexInformer(lw, &v1.Node{}, ifs.defaultResync, cache.Indexers{})
+		informer := cache.NewSharedIndexInformer(lw, &v1.Node{}, ifs.defaultResync, cache.Indexers{})
+		if err := informer.SetTransform(setKind); err != nil {
+			klog.Errorf("failed to set the transform of the edge node informer: %v", err)
+		}
+		return informer
 	})
+}
+
+// newKubeInformerFactory returns the factory of cloudcore's shared built-in informers.
+func newKubeInformerFactory(c kubernetes.Interface) k8sinformer.SharedInformerFactory {
+	return k8sinformer.NewSharedInformerFactoryWithOptions(c, 0, k8sinformer.WithTransform(setKind))
+}
+
+// setKind sets apiVersion and kind before an object enters an informer cache: the edge needs
+// them, and setting them later writes into an object that other goroutines read.
+func setKind(obj interface{}) (interface{}, error) {
+	if o, ok := obj.(runtime.Object); ok {
+		if err := util.SetMetaType(o); err != nil {
+			klog.V(4).Infof("informer transform: %v", err)
+		}
+	}
+	return obj, nil
 }
 
 //Note: please WaitForCache after getting an informer from factory, example:
