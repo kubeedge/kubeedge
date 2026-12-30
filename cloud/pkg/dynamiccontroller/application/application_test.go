@@ -246,6 +246,24 @@ func TestCenter_passThroughRequest(t *testing.T) {
 	}
 }
 
+func TestCenter_passThroughRequestAsksForJSON(t *testing.T) {
+	var accept string
+	client := &fakerest.RESTClient{
+		Client: fakerest.CreateHTTPClient(func(request *http.Request) (*http.Response, error) {
+			accept = request.Header.Get("Accept")
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+		}),
+		NegotiatedSerializer: scheme.Codecs.WithoutConversion(),
+	}
+	center := &Center{kubeClient: &kubernetes.Clientset{DiscoveryClient: discovery.NewDiscoveryClient(client)}}
+	if _, err := center.passThroughRequest(&metaserver.Application{Key: "/api", Verb: "get"}); err != nil {
+		t.Fatalf("passThroughRequest() error = %v", err)
+	}
+	if accept != "application/json" {
+		t.Errorf("Accept = %q, want application/json: the edge serves the reply as JSON", accept)
+	}
+}
+
 func TestCheckNodePermission(t *testing.T) {
 	originalEnableAuthorization := config.Config.EnableAuthorization
 	config.Config.EnableAuthorization = true

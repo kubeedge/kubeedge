@@ -219,7 +219,9 @@ func (c *Center) passThroughRequest(app *metaserver.Application) (interface{}, e
 		return nil, fmt.Errorf("converting kubeClient to *kubernetes.Clientset type failed")
 	}
 	verb := strings.ToUpper(string(app.Verb))
-	return kubeClient.RESTClient().Verb(verb).AbsPath(app.Key).Body(app.ReqBody).Do(utilcontext.WithEdgeNode(context.TODO(), app.Nodename)).Raw()
+	// The edge serves the reply as JSON, but the client asks for protobuf when
+	// kubeAPIConfig.contentType is protobuf, and discovery paths then answer in it.
+	return kubeClient.RESTClient().Verb(verb).AbsPath(app.Key).SetHeader("Accept", "application/json").Body(app.ReqBody).Do(utilcontext.WithEdgeNode(context.TODO(), app.Nodename)).Raw()
 }
 
 // Response update application, generate and send resp message to edge
