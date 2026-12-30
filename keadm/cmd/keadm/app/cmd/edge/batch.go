@@ -68,26 +68,30 @@ func NewEdgeBatchProcess() *cobra.Command {
 			if err != nil {
 				return errors.Errorf("error reading config file: %v", err)
 			}
-			err = yaml.Unmarshal(configData, &cfg)
-			if err != nil {
+			var config *common.Config
+			if err := yaml.Unmarshal(configData, &config); err != nil {
 				return errors.Errorf("error unmarshaling config data: %v", err)
+			}
+			if config == nil {
+				return errors.New("batch config must contain a YAML mapping")
 			}
 
 			step.Printf("Checking whether the node names are duplicated.")
 			nodeNameMap := make(map[string]struct{})
-			for i, node := range cfg.Nodes {
+			for i, node := range config.Nodes {
 				if _, ok := nodeNameMap[node.NodeName]; ok {
 					return errors.Errorf("node name %s is duplicated", node.NodeName)
 				}
 				nodeNameMap[node.NodeName] = struct{}{}
 
-				replacedCmd, err := replacePlaceholders(node.KeadmCmd, cfg.Keadm.CmdTplArgs)
+				replacedCmd, err := replacePlaceholders(node.KeadmCmd, config.Keadm.CmdTplArgs)
 				if err != nil {
 					return errors.Errorf("error replacing placeholders in keadm command: %v", err)
 				}
-				cfg.Nodes[i].KeadmCmd = replacedCmd
+				config.Nodes[i].KeadmCmd = replacedCmd
 			}
 
+			cfg = config
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
