@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/apiserver/pkg/storage"
 	"k8s.io/klog/v2"
@@ -16,7 +17,14 @@ var (
 	hooksLock sync.Mutex
 	// hooks is a map from hook.id to hook
 	hooks = make(map[string]*WatchHook)
+	// deletes counts DELETEDs, for DeletesSeen
+	deletes = make(map[deleteScope]uint64)
 )
+
+type deleteScope struct {
+	gvr       schema.GroupVersionResource
+	namespace string
+}
 
 func AddHook(hook *WatchHook) error {
 	hooksLock.Lock()
@@ -38,6 +46,24 @@ func DeleteHook(id string) error {
 	return fmt.Errorf("unable to delete %q because it was not registered", id)
 }
 
+// countDelete must come before the hooks are read: a watch then gets the event, or sees the count.
+func countDelete(gvr schema.GroupVersionResource, namespace string) {
+	hooksLock.Lock()
+	defer hooksLock.Unlock()
+	deletes[deleteScope{gvr, ""}]++
+	if namespace != "" {
+		deletes[deleteScope{gvr, namespace}]++
+	}
+}
+
+// DeletesSeen counts the DELETEDs of gvr in namespace, or in all of them if it is empty, since
+// edgecore started. If it changed since a client listed, the client may hold a deleted object.
+func DeletesSeen(gvr schema.GroupVersionResource, namespace string) uint64 {
+	hooksLock.Lock()
+	defer hooksLock.Unlock()
+	return deletes[deleteScope{gvr, namespace}]
+}
+
 // Trigger trigger the corresponding hook to serve watch based on the event passed in
 func Trigger(e watch.Event) {
 	key, err := metaserver.KeyFuncObj(e.Object)
@@ -46,8 +72,18 @@ func Trigger(e watch.Event) {
 		return
 	}
 	gvr, ns, name := metaserver.ParseKey(key)
-	//TODO why not lock hooks ?
+	if e.Type == watch.Deleted {
+		countDelete(gvr, ns)
+	}
+	// Copy the hooks, because Do must not run under hooksLock: Stop takes the hook's
+	// lock and then hooksLock.
+	hooksLock.Lock()
+	snapshot := make([]*WatchHook, 0, len(hooks))
 	for _, hook := range hooks {
+		snapshot = append(snapshot, hook)
+	}
+	hooksLock.Unlock()
+	for _, hook := range snapshot {
 		compGVR, compNS, compName, compRev := true, true, true, true
 		if !hook.GetGVR().Empty() {
 			compGVR = hook.GetGVR() == gvr

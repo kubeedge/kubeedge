@@ -10,6 +10,7 @@ import (
 
 	oteltrace "go.opentelemetry.io/otel/trace"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -42,6 +43,7 @@ import (
 type REST struct {
 	*genericregistry.Store
 	*agent.Agent
+	relists *relists
 }
 
 type responder struct{}
@@ -80,7 +82,7 @@ func NewREST() (*REST, error) {
 	store.Storage.Storage = sqlite.New()
 	store.Storage.Codec = unstructured.UnstructuredJSONScheme
 
-	return &REST{store, agent.DefaultAgent}, nil
+	return &REST{store, agent.DefaultAgent, newRelists()}, nil
 }
 
 // decorateList set list's gvk if it's gvk is empty
@@ -175,31 +177,34 @@ func (r *REST) PassThrough(ctx context.Context, options *metav1.GetOptions) ([]b
 
 func (r *REST) List(ctx context.Context, options *metainternalversion.ListOptions) (runtime.Object, error) {
 	info, _ := apirequest.RequestInfoFrom(ctx)
-	// First try to list the object from remote cloud
-	list, err := func() (runtime.Object, error) {
-		app, err := r.Agent.Generate(ctx, metaserver.List, *options, nil)
-		if err != nil {
-			klog.Errorf("[metaserver/reststorage] failed to generate application: %v", err)
-			return nil, err
+	request := listRequestOf(ctx, options, options.ResourceVersion)
+	deletes := request.deletesSeen()
+	if options.Continue != "" {
+		// The client may hold an object deleted since the first page.
+		request.resourceVersion = options.Continue
+		if first, ok := r.relists.takeServed(request); ok {
+			deletes = first
 		}
-		err = r.Agent.Apply(app)
-		defer app.Close()
-		if err != nil {
-			klog.Errorf("[metaserver/reststorage] failed to list obj from cloud: %v", err)
-			return nil, err
-		}
-		var list = new(unstructured.UnstructuredList)
-		err = json.Unmarshal(app.RespBody, list)
-		if err != nil {
-			return nil, err
-		}
-		// imitator.DefaultV2Client.InsertOrUpdateObj(context.TODO(), list)
-		klog.Infof("[metaserver/reststorage] successfully process list req (%v) through cloud", info.Path)
-		return list, nil
-	}()
+	}
 
-	// If we list object from cloud failed, try to list the object from the local metaManager
-	if err != nil {
+	var list runtime.Object
+	var err error
+	var p *preparedList
+	if options.Limit == 0 && options.Continue == "" {
+		p = r.relists.takePrepared(request, false)
+	}
+	if p == nil {
+		if l, err := r.listFromCloud(ctx, options); err == nil {
+			list = l
+		} else if options.Continue == "" {
+			p = r.relists.takePrepared(request, true)
+		}
+	}
+	if p != nil {
+		list, deletes = p.list, p.deletes
+	}
+	if list == nil {
+		// If we list object from cloud failed, try to list the object from the local metaManager
 		list, err = r.Store.List(ctx, options)
 		if err != nil {
 			return nil, err
@@ -208,10 +213,63 @@ func (r *REST) List(ctx context.Context, options *metainternalversion.ListOption
 	}
 
 	decorateList(ctx, list)
-	return list, err
+	if l, err := meta.ListAccessor(list); err == nil {
+		// Only the last page of a list is followed by a watch.
+		if request.resourceVersion = l.GetContinue(); request.resourceVersion == "" {
+			request.resourceVersion = l.GetResourceVersion()
+		}
+		r.relists.addServed(request, deletes)
+	}
+	return list, nil
+}
+
+func (r *REST) listFromCloud(ctx context.Context, options *metainternalversion.ListOptions) (*unstructured.UnstructuredList, error) {
+	info, _ := apirequest.RequestInfoFrom(ctx)
+	app, err := r.Agent.Generate(ctx, metaserver.List, *options, nil)
+	if err != nil {
+		klog.Errorf("[metaserver/reststorage] failed to generate application: %v", err)
+		return nil, err
+	}
+	err = r.Agent.Apply(app)
+	defer app.Close()
+	if err != nil {
+		klog.Errorf("[metaserver/reststorage] failed to list obj from cloud: %v", err)
+		return nil, err
+	}
+	var list = new(unstructured.UnstructuredList)
+	err = json.Unmarshal(app.RespBody, list)
+	if err != nil {
+		return nil, err
+	}
+	// imitator.DefaultV2Client.InsertOrUpdateObj(context.TODO(), list)
+	klog.Infof("[metaserver/reststorage] successfully process list req (%v) through cloud", info.Path)
+	return list, nil
 }
 
 func (r *REST) Watch(ctx context.Context, options *metainternalversion.ListOptions) (watch.Interface, error) {
+	if options.ResourceVersion == "" || options.ResourceVersion == "0" {
+		return r.watch(ctx, options)
+	}
+	request := listRequestOf(ctx, options, options.ResourceVersion)
+	deletes, afterList := r.relists.takeServed(request)
+	if !afterList && r.prepareRelist(ctx, options) {
+		klog.Infof("[metaserver/reststorage] watch of %s reopened from %s, the client must list again", request.key, options.ResourceVersion)
+		return expiredWatch(options.ResourceVersion), nil
+	}
+	w, err := r.watch(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	// The watch gets events by now, so no delete falls between it and this check.
+	if afterList && request.deletesSeen() != deletes && r.prepareRelist(ctx, options) {
+		w.Stop()
+		klog.Infof("[metaserver/reststorage] objects deleted between the list and the watch of %s, the client must list again", request.key)
+		return expiredWatch(options.ResourceVersion), nil
+	}
+	return w, nil
+}
+
+func (r *REST) watch(ctx context.Context, options *metainternalversion.ListOptions) (watch.Interface, error) {
 	info, _ := apirequest.RequestInfoFrom(ctx)
 
 	// First try watch from remote cloud
