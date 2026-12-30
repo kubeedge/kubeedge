@@ -646,6 +646,7 @@ func TestRunEdgeCoreOthers(t *testing.T) {
 		hasSystemd  bool
 		cmdExecErr  error
 		expectedErr bool
+		wantCommand string
 	}{
 		{
 			name:        "Run with systemd successfully",
@@ -660,6 +661,7 @@ func TestRunEdgeCoreOthers(t *testing.T) {
 			hasSystemd:  false,
 			cmdExecErr:  nil,
 			expectedErr: false,
+			wantCommand: "/usr/local/bin/edgecore > /var/log/kubeedge/edgecore.log 2>&1 &",
 		},
 		{
 			name:        "MkdirAll fails",
@@ -677,45 +679,53 @@ func TestRunEdgeCoreOthers(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
+	tt := &tests[0]
+	var gotCommand string
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+
+	patches.ApplyFunc(os.MkdirAll, func(path string, perm os.FileMode) error {
+		return tt.mkdirErr
+	})
+
+	patches.ApplyFunc(HasSystemd, func() bool {
+		return tt.hasSystemd
+	})
+
+	mockCmd := &execs.Command{}
+	patches.ApplyFunc(execs.NewCommand, func(command string) *execs.Command {
+		gotCommand = command
+		return mockCmd
+	})
+
+	patches.ApplyMethod(mockCmd, "Exec", func(*execs.Command) error {
+		return tt.cmdExecErr
+	})
+
+	patches.ApplyMethod(mockCmd, "GetStdOut", func(*execs.Command) string {
+		return "mock stdout"
+	})
+
+	patches.ApplyFunc(fmt.Printf, func(format string, a ...interface{}) (n int, err error) {
+		return 0, nil
+	})
+	patches.ApplyFunc(fmt.Println, func(a ...interface{}) (n int, err error) {
+		return 0, nil
+	})
+
+	for i := range tests {
+		tt = &tests[i]
+		gotCommand = ""
 		t.Run(tt.name, func(t *testing.T) {
-			patches := gomonkey.NewPatches()
-			defer patches.Reset()
-
-			patches.ApplyFunc(os.MkdirAll, func(path string, perm os.FileMode) error {
-				return tt.mkdirErr
-			})
-
-			patches.ApplyFunc(HasSystemd, func() bool {
-				return tt.hasSystemd
-			})
-
-			mockCmd := &execs.Command{}
-			patches.ApplyFunc(execs.NewCommand, func(command string) *execs.Command {
-				return mockCmd
-			})
-
-			patches.ApplyMethod(mockCmd, "Exec", func(*execs.Command) error {
-				return tt.cmdExecErr
-			})
-
-			patches.ApplyMethod(mockCmd, "GetStdOut", func(*execs.Command) string {
-				return "mock stdout"
-			})
-
-			patches.ApplyFunc(fmt.Printf, func(format string, a ...interface{}) (n int, err error) {
-				return 0, nil
-			})
-			patches.ApplyFunc(fmt.Println, func(a ...interface{}) (n int, err error) {
-				return 0, nil
-			})
-
 			err := runEdgeCore()
 
 			if tt.expectedErr {
 				assert.Error(t, err)
 			} else {
 				assert.NoError(t, err)
+			}
+			if tt.wantCommand != "" {
+				assert.Equal(t, tt.wantCommand, gotCommand)
 			}
 		})
 	}

@@ -228,7 +228,8 @@ func runEdgeCore() error {
 		binExec = fmt.Sprintf("sudo ln /etc/kubeedge/%s.service /etc/systemd/system/%s.service && sudo systemctl daemon-reload && sudo systemctl enable %s && sudo systemctl start %s",
 			types.EdgeCore, types.EdgeCore, types.EdgeCore, types.EdgeCore)
 	} else {
-		binExec = fmt.Sprintf("%s/%s > %skubeedge/edge/%s.log 2>&1 &", apiconsts.KubeEdgeUsrBinPath, apiconsts.KubeEdgeBinaryName, apiconsts.KubeEdgePath, apiconsts.KubeEdgeBinaryName)
+		binExec = fmt.Sprintf("%s/%s > %s 2>&1 &", apiconsts.KubeEdgeUsrBinPath, apiconsts.KubeEdgeBinaryName,
+			filepath.Join(apiconsts.KubeEdgeLogPath, apiconsts.KubeEdgeBinaryName+".log"))
 	}
 
 	cmd := execs.NewCommand(binExec)
