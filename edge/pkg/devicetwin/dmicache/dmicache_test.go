@@ -2700,3 +2700,29 @@ func TestDMICache_CompareDeviceSpecHasChanged(t *testing.T) {
 		})
 	}
 }
+
+func TestDMICache_GetOverriddenDeviceWithConcurrentCompare(t *testing.T) {
+	newDevice := func(cycle int64) *v1beta1.Device {
+		return &v1beta1.Device{
+			ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "default"},
+			Spec:       v1beta1.DeviceSpec{DeviceModelRef: &v1.LocalObjectReference{Name: "model"}},
+			Status:     v1beta1.DeviceStatusOld{ReportCycle: cycle},
+		}
+	}
+	dmiCache := NewDMICache()
+	dmiCache.PutDeviceModel(&v1beta1.DeviceModel{ObjectMeta: metav1.ObjectMeta{Name: "model", Namespace: "default"}})
+	dmiCache.PutDevice(newDevice(0))
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := int64(1); i <= 100; i++ {
+			dmiCache.CompareDeviceSpecHasChanged(newDevice(i))
+		}
+	}()
+	for i := 0; i < 100; i++ {
+		_, _, err := dmiCache.GetOverriddenDevice("default", "dev")
+		assert.NoError(t, err)
+	}
+	<-done
+}
