@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"testing"
 
@@ -92,33 +93,30 @@ func TestValidateNodeIP(t *testing.T) {
 }
 
 func TestCommand(t *testing.T) {
-	assert := assert.New(t)
+	if output, ok := os.LookupEnv("KE_TEST_COMMAND_OUTPUT"); ok {
+		fmt.Print(output)
+		os.Exit(0)
+	}
 
-	cases := []struct {
-		name     string
-		command  string
-		expected bool
+	_, err := Command("fake_command_test", nil)
+	assert.Error(t, err)
+
+	for _, tc := range []struct {
+		name   string
+		output string
+		want   string
 	}{
-		{
-			name:     "case1",
-			command:  "fake_command_test",
-			expected: false,
-		},
-		{
-			name:     "case2",
-			command:  "ls",
-			expected: true,
-		},
+		{"LF", "hello\n", "hello"},
+		{"CRLF", "hello\r\n", "hello"},
+		{"preserve inner lines and spaces", "first\r\nsecond \r\n", "first\r\nsecond "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("KE_TEST_COMMAND_OUTPUT", tc.output)
+			output, err := Command(os.Args[0], []string{"-test.run=^TestCommand$"})
+			assert.NoError(t, err)
+			assert.Equal(t, tc.want, output)
+		})
 	}
-	for _, c := range cases {
-		_, err := Command(c.command, nil)
-		isSuccess := err == nil
-		assert.Equal(c.expected, isSuccess, c.name)
-	}
-
-	output, err := Command("echo", []string{"-n", "hello\n"})
-	assert.NoError(err)
-	assert.Equal("hello", output)
 }
 
 func TestGetCurPath(t *testing.T) {

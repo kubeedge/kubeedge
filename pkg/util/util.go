@@ -112,7 +112,7 @@ func Command(name string, arg []string) (string, error) {
 	if err != nil {
 		return string(ret), err
 	}
-	return strings.Trim(string(ret), "\n"), nil
+	return strings.Trim(string(ret), "\r\n"), nil
 }
 
 // GetCurPath returns filepath
