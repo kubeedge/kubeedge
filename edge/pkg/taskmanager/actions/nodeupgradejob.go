@@ -294,8 +294,10 @@ func buildNodeUpgradeJobCommandArgs(spec *operationsv1alpha2.NodeUpgradeJobSpec)
 const defaultInstallationPackageRepo = "kubeedge/installation-package"
 
 // installationPackageRepo returns the image repository without a tag or digest.
-// The tag always comes from spec.Version, so a tag or digest in spec.Image is dropped,
-// the same as the v1alpha1 controller does. A value that cannot be parsed is returned as is.
+// The tag always comes from spec.Version, so a tag or digest in spec.Image is dropped.
+// Like GetImageRepo in the v1alpha1 controller, it returns the full name, so a registry
+// in spec.Image is kept and docker.io is used when it has none.
+// A value that cannot be parsed is returned as is.
 func installationPackageRepo(image string) string {
 	if image == "" {
 		return defaultInstallationPackageRepo
@@ -304,7 +306,7 @@ func installationPackageRepo(image string) string {
 	if err != nil {
 		return image
 	}
-	return reference.FamiliarName(named)
+	return named.Name()
 }
 
 func (h *nodeUpgradeJobActionHandler) rollback(

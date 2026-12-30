@@ -143,13 +143,13 @@ func TestNodeUpgradeJobCheckItems(t *testing.T) {
 		patches.ApplyMethodFunc(reflect.TypeOf(&containers.ContainerRuntimeImpl{}), "PullImage",
 			func(_ctx context.Context, image string, _authConfig *runtimeapi.AuthConfig, _sandboxConfig *runtimeapi.PodSandboxConfig) error {
 				pullImageCalled = true
-				assert.Equal(t, "kubeedge/installation-package:v1.21.0", image)
+				assert.Equal(t, "docker.io/kubeedge/installation-package:v1.21.0", image)
 				return nil
 			})
 		patches.ApplyMethodFunc(reflect.TypeOf(&containers.ContainerRuntimeImpl{}), "CopyResources",
 			func(_ctx context.Context, edgeImage string, files map[string]string) error {
 				copyResourcesCalled = true
-				assert.Equal(t, "kubeedge/installation-package:v1.21.0", edgeImage)
+				assert.Equal(t, "docker.io/kubeedge/installation-package:v1.21.0", edgeImage)
 				hostpath, ok := files["/usr/local/bin/keadm"]
 				assert.True(t, ok)
 				assert.Equal(t, "/usr/local/bin/keadm", hostpath)
@@ -175,7 +175,12 @@ func TestNodeUpgradeJobCheckItems(t *testing.T) {
 			{
 				name:      "tag is replaced by the version",
 				specImage: "kubeedge/installation-package:v1.20.0",
-				want:      "kubeedge/installation-package:v1.21.0",
+				want:      "docker.io/kubeedge/installation-package:v1.21.0",
+			},
+			{
+				name:      "registry in spec.image is kept",
+				specImage: "docker.io/kubeedge/installation-package:v1.20.0",
+				want:      "docker.io/kubeedge/installation-package:v1.21.0",
 			},
 			{
 				name:      "digest is replaced by the version",
