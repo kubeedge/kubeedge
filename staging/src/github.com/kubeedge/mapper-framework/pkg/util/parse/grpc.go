@@ -159,6 +159,16 @@ func buildPropertiesFromGrpc(device *dmiapi.Device) []common.DeviceProperty {
 				dbconfig = common.DBConfig{
 					MySQLClientConfig: clientConfig,
 				}
+			case pptv.PushMethod.DbMethod.Iotdb != nil:
+				dbMethodName = "iotdb"
+				clientConfig, err := json.Marshal(pptv.PushMethod.DbMethod.Iotdb.IotdbClientConfig)
+				if err != nil {
+					klog.Errorf("iotdb config err: %+v", err)
+					return nil
+				}
+				dbconfig = common.DBConfig{
+					IoTDBClientConfig: clientConfig,
+				}
 			default:
 				klog.Errorf("get DBMethod err: Unsupported database type")
 			}
