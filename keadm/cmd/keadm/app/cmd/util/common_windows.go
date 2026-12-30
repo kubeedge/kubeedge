@@ -20,6 +20,7 @@ package util
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -42,7 +43,7 @@ const (
 	downloadFileScript = `
 function DownloadFile($destination, $source) {
     Write-Host("Downloading $source to $destination")
-    curl.exe -# -Lo $destination $source
+    curl.exe -# --fail -Lo $destination $source
     if (!$?) {
         Write-Error "Download $source failed"
         exit 1
@@ -139,8 +140,7 @@ func installKubeEdge(options types.InstallOptions, version semver.Version) error
 					continue
 				}
 				if confirm {
-					cmdStr := fmt.Sprintf("cd %s && rm -f %s", options.TarballPath, filename)
-					if err := execs.NewCommand(cmdStr).Exec(); err != nil {
+					if err := os.Remove(filePath); err != nil {
 						return err
 					}
 					fmt.Printf("%v have been deleted and will try to download again\n", filename)
@@ -175,7 +175,9 @@ func installKubeEdge(options types.InstallOptions, version semver.Version) error
 	if !files.FileExists(filepath.Join(options.TarballPath, dirname, "edge", "edgecore.exe")) {
 		return fmt.Errorf("cannot find edgecore binary at %s", filepath.Join(options.TarballPath, dirname, "edge", "edgecore.exe"))
 	}
-	os.MkdirAll(constants.KubeEdgeUsrBinPath, os.ModePerm)
+	if err = os.MkdirAll(constants.KubeEdgeUsrBinPath, os.ModePerm); err != nil {
+		return fmt.Errorf("not able to create %s folder path: %v", constants.KubeEdgeUsrBinPath, err)
+	}
 	// copy the binary to the executable path
 	if err = CopyFile(filepath.Join(options.TarballPath, dirname, "edge", "edgecore.exe"), filepath.Join(constants.KubeEdgeUsrBinPath, constants.KubeEdgeBinaryName+".exe")); err != nil {
 		return err
@@ -238,7 +240,7 @@ func runDownload(dist string, url string) error {
 		if errbuff.Len() > 0 {
 			msg = fmt.Sprintf("%s, detail: %s", msg, errbuff.String())
 		}
-		return fmt.Errorf(msg)
+		return errors.New(msg)
 	}
 	return nil
 }
@@ -270,7 +272,7 @@ func retryDownload(
 		}
 		fmt.Printf("Failed to verify the checksum of %s, try to download it again ... \n\n", filename)
 		//Cleanup the downloaded files
-		if err = removeFile(filePath, false); err != nil {
+		if err = os.Remove(filePath); err != nil {
 			return err
 		}
 	}
