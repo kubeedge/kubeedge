@@ -321,6 +321,37 @@ func reconnectDelay(failures int) time.Duration {
 	return delay
 }
 
+// openWithTimeout opens a new session and gives up after the call timeout. The
+// client's connect timeout only covers the TCP connection, so a server (or a
+// proxy in front of it) that accepts the connection but never answers the
+// login request would otherwise block forever. A session that opens after the
+// timeout is closed.
+func (p *sessionPool) openWithTimeout() (iotdbSession, error) {
+	type result struct {
+		session iotdbSession
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		session, err := p.open(&p.config)
+		done <- result{session: session, err: err}
+	}()
+	timer := time.NewTimer(p.callTimeout)
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		return r.session, r.err
+	case <-timer.C:
+		go func() {
+			r := <-done
+			if r.err == nil && r.session != nil {
+				_ = r.session.Close()
+			}
+		}()
+		return nil, fmt.Errorf("open session: %w within %s", errCallTimeout, p.callTimeout)
+	}
+}
+
 // connect opens a new session, honoring the reconnect backoff. The server
 // timestamp precision is detected on the first successful connection.
 func (p *sessionPool) connect() (iotdbSession, error) {
@@ -333,7 +364,7 @@ func (p *sessionPool) connect() (iotdbSession, error) {
 	needPrecision := p.precision == 0
 	p.mu.Unlock()
 
-	session, err := p.open(&p.config)
+	session, err := p.openWithTimeout()
 	precision := 0
 	if err == nil && needPrecision {
 		err = callWithTimeout(session, p.callTimeout, func(s iotdbSession) error {
