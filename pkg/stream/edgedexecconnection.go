@@ -108,7 +108,7 @@ func (e *EdgedExecConnection) Serve(tunnel SafeWriteTunneler) error {
 	if err != nil {
 		return fmt.Errorf("failed to creates a new tripper, err: %v", err)
 	}
-	req, err := http.NewRequest(e.Method, e.URL.String(), nil)
+	req, err := http.NewRequest(e.Method, localEdgedURL(e.URL), nil)
 	if err != nil {
 		return fmt.Errorf("failed to create exec request, err: %v", err)
 	}

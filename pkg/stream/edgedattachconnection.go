@@ -117,7 +117,7 @@ func (ah *EdgedAttachConnection) Serve(tunnel SafeWriteTunneler) error {
 	if err != nil {
 		return fmt.Errorf("failed to creates a new tripper, err: %v", err)
 	}
-	req, err := http.NewRequest(ah.Method, ah.URL.String(), nil)
+	req, err := http.NewRequest(ah.Method, localEdgedURL(ah.URL), nil)
 	if err != nil {
 		return fmt.Errorf("failed to create attach request, err: %v", err)
 	}
