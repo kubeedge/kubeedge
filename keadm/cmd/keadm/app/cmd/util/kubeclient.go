@@ -41,7 +41,7 @@ func (co *Common) CleanNameSpace(ns, kubeConfigPath string) error {
 	return cli.CoreV1().Namespaces().Delete(context.Background(), ns, metav1.DeleteOptions{})
 }
 
-// IsCloudcoreContainerRunning judge whether cloudcore pod is running
+// IsCloudcoreContainerRunning checks whether a pod contains a CloudCore container.
 func IsCloudcoreContainerRunning(ns, kubeConfigPath string) (bool, error) {
 	cli, err := KubeClient(kubeConfigPath)
 	if err != nil {
@@ -51,8 +51,12 @@ func IsCloudcoreContainerRunning(ns, kubeConfigPath string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("failed to query pods, error: %s", err)
 	}
-	if len(podList.Items) == 0 {
-		return false, nil
+	for _, pod := range podList.Items {
+		for _, container := range pod.Spec.Containers {
+			if container.Name == KubeCloudBinaryName {
+				return true, nil
+			}
+		}
 	}
-	return true, nil
+	return false, nil
 }
