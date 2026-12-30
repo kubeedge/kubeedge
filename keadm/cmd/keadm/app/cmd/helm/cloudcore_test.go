@@ -355,6 +355,15 @@ func TestAppendDefaultSetsAdvanced(t *testing.T) {
 			expectedValue:     "custom/cloudcore",
 		},
 		{
+			name:             "With customized image tags in one comma-separated set",
+			version:          "v1.16.0",
+			advertiseAddress: "127.0.0.1",
+			initialSets: []string{
+				"cloudCore.image.tag=v1.15.0,iptablesManager.image.tag=v1.15.0,controllerManager.image.tag=v1.15.0",
+			},
+			expectedSetsCount: 1 + 1,
+		},
+		{
 			name:              "With special characters in image repository",
 			version:           "v1.16.0",
 			advertiseAddress:  "127.0.0.1",
@@ -517,6 +526,18 @@ func TestCloudInitUpdateBaseHasSets(t *testing.T) {
 			sets:     []string{"key.with.dots=value", "key2=value2"},
 			key:      "key.with.dots",
 			expected: true,
+		},
+		{
+			name:     "Key in comma-separated set",
+			sets:     []string{"cloudCore.image.repository=custom/cloudcore,cloudCore.image.tag=v1.16.0"},
+			key:      "cloudCore.image.tag",
+			expected: true,
+		},
+		{
+			name:     "Key below a set value",
+			sets:     []string{"cloudCore.image=custom/cloudcore:v1.16.0"},
+			key:      "cloudCore.image.tag",
+			expected: false,
 		},
 	}
 

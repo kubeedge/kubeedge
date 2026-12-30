@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/blang/semver"
+	"helm.sh/helm/v3/pkg/strvals"
 )
 
 // CloudInitUpdateBase defines common flags for init and upgrade in the cloud.
@@ -58,12 +59,34 @@ func (b CloudInitUpdateBase) GetValidSets() []string {
 	return res
 }
 
-// HasSets returns the key is in the sets
+// HasSets returns the key is in the sets. A set can hold several
+// comma-separated key-value pairs, so it is parsed the way Helm parses --set.
 func (b CloudInitUpdateBase) HasSets(key string) bool {
+	path := strings.Split(key, ".")
 	for _, kv := range b.Sets {
-		p := strings.SplitN(kv, "=", requiredSetSplitLen)
-		if len(p) == requiredSetSplitLen && p[0] == key {
+		vals := map[string]interface{}{}
+		if err := strvals.ParseInto(kv, vals); err != nil {
+			continue
+		}
+		if hasValuesPath(vals, path) {
 			return true
+		}
+	}
+	return false
+}
+
+// hasValuesPath returns whether the nested values contain the key path.
+func hasValuesPath(vals map[string]interface{}, path []string) bool {
+	for i, k := range path {
+		v, ok := vals[k]
+		if !ok {
+			return false
+		}
+		if i == len(path)-1 {
+			return true
+		}
+		if vals, ok = v.(map[string]interface{}); !ok {
+			return false
 		}
 	}
 	return false
