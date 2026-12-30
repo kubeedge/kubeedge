@@ -1,0 +1,39 @@
+{{- if .Values.edgeKubeletMetrics.enable }}
+{{- if not (has .Values.edgeKubeletMetrics.scheme (list "http" "https")) -}}
+{{- fail "edgeKubeletMetrics.scheme must be http or https" -}}
+{{- end -}}
+{{- if not .Values.edgeKubeletMetrics.labels -}}
+{{- fail "edgeKubeletMetrics.labels must not be empty when edgeKubeletMetrics.enable is true" -}}
+{{- end -}}
+{{- $serviceName := required "edgeKubeletMetrics.serviceName is required" .Values.edgeKubeletMetrics.serviceName -}}
+{{- $portName := required "edgeKubeletMetrics.portName is required" .Values.edgeKubeletMetrics.portName -}}
+{{- $path := required "edgeKubeletMetrics.path is required" .Values.edgeKubeletMetrics.path -}}
+{{- $targetNamespace := .Values.edgeKubeletMetrics.namespace | default .Release.Namespace -}}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $serviceName | quote }}
+  {{- with .Values.edgeKubeletMetrics.serviceMonitor.namespace }}
+  namespace: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.edgeKubeletMetrics.serviceMonitor.labels }}
+  labels: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.edgeKubeletMetrics.serviceMonitor.jobLabel }}
+  jobLabel: {{ . | quote }}
+  {{- end }}
+  namespaceSelector:
+    matchNames:
+      - {{ $targetNamespace | quote }}
+  selector:
+    matchLabels: {{- toYaml .Values.edgeKubeletMetrics.labels | nindent 6 }}
+  endpoints:
+    - port: {{ $portName | quote }}
+      scheme: {{ .Values.edgeKubeletMetrics.scheme | quote }}
+      path: {{ $path | quote }}
+      {{- with .Values.edgeKubeletMetrics.serviceMonitor.interval }}
+      interval: {{ . | quote }}
+      {{- end }}
+      honorLabels: {{ .Values.edgeKubeletMetrics.serviceMonitor.honorLabels }}
+{{- end }}

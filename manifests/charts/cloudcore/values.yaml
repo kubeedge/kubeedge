@@ -199,3 +199,31 @@ mosquitto:
     requests:
       cpu: 100m
       memory: 50Mi
+
+edgeKubeletMetrics:
+  enable: false
+  serviceName: "edge-kubelet-cadvisor"
+  # Optional namespace override for the Service and Endpoints; defaults to the release namespace.
+  namespace: ""
+  portName: "http-metrics"
+  port: 10350
+  scheme: "http"
+  path: "/metrics/cadvisor"
+  labels:
+    app.kubernetes.io/name: kubelet
+    k8s-app: kubelet
+    kubeedge: edge-kubelet-cadvisor
+  # Reachable edge nodes exposing edged readOnlyPort (e.g. address: "0.0.0.0" in edgecore.yaml).
+  # Leave empty to manage Endpoints externally.
+  # endpoints:
+  #   - ip: "10.0.0.10"
+  #     nodeName: "edge-node-1"
+  endpoints: []
+  serviceMonitor:
+    # Optional namespace override for the ServiceMonitor; defaults to the release namespace.
+    namespace: ""
+    # Labels matching your Prometheus Operator serviceMonitorSelector (e.g. release: prometheus).
+    labels: {}
+    jobLabel: "k8s-app"
+    interval: "30s"
+    honorLabels: true

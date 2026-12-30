@@ -1,0 +1,49 @@
+{{- if .Values.edgeKubeletMetrics.enable }}
+{{- $port := int .Values.edgeKubeletMetrics.port -}}
+{{- if or (lt $port 1) (gt $port 65535) -}}
+{{- fail "edgeKubeletMetrics.port must be between 1 and 65535" -}}
+{{- end -}}
+{{- if not .Values.edgeKubeletMetrics.labels -}}
+{{- fail "edgeKubeletMetrics.labels must not be empty when edgeKubeletMetrics.enable is true" -}}
+{{- end -}}
+{{- $serviceName := required "edgeKubeletMetrics.serviceName is required" .Values.edgeKubeletMetrics.serviceName -}}
+{{- $portName := required "edgeKubeletMetrics.portName is required" .Values.edgeKubeletMetrics.portName -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $serviceName | quote }}
+  {{- with .Values.edgeKubeletMetrics.namespace }}
+  namespace: {{ . | quote }}
+  {{- end }}
+  labels: {{- toYaml .Values.edgeKubeletMetrics.labels | nindent 4 }}
+spec:
+  clusterIP: None
+  ports:
+    - name: {{ $portName | quote }}
+      port: {{ $port }}
+      targetPort: {{ $port }}
+      protocol: TCP
+{{- with .Values.edgeKubeletMetrics.endpoints }}
+---
+apiVersion: v1
+kind: Endpoints
+metadata:
+  name: {{ $serviceName | quote }}
+  {{- with $.Values.edgeKubeletMetrics.namespace }}
+  namespace: {{ . | quote }}
+  {{- end }}
+  labels: {{- toYaml $.Values.edgeKubeletMetrics.labels | nindent 4 }}
+subsets:
+  - addresses:
+      {{- range . }}
+      - ip: {{ required "edgeKubeletMetrics.endpoints[].ip is required" .ip | quote }}
+        {{- if .nodeName }}
+        nodeName: {{ .nodeName | quote }}
+        {{- end }}
+      {{- end }}
+    ports:
+      - name: {{ $portName | quote }}
+        port: {{ $port }}
+        protocol: TCP
+{{- end }}
+{{- end }}

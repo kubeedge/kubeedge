@@ -55,6 +55,24 @@ helm upgrade --install cloudcore ./cloudcore --namespace kubeedge --create-names
 - `iptablesManager.affinity`, `iptablesManager.nodeSelector`, `iptablesManager.tolerations`, defines the node scheduling policies.
 - `iptablesManager.resources`, defines the resources limits and requests.
 
+### edgeKubeletMetrics
+- `edgeKubeletMetrics.enable`, default `false`. When enabled, renders a headless `Service`, optional `Endpoints`, and a Prometheus Operator `ServiceMonitor` (`monitoring.coreos.com/v1`) to scrape `edged` cAdvisor metrics over HTTP port `10350` (`/metrics/cadvisor`). Requires the Prometheus Operator CRDs to be installed.
+- `edgeKubeletMetrics.serviceName`, default `edge-kubelet-cadvisor`, name used for the `Service`, `Endpoints`, and `ServiceMonitor`.
+- `edgeKubeletMetrics.namespace`, default `""` (uses the release namespace), optional namespace override for the `Service` and `Endpoints`.
+- `edgeKubeletMetrics.portName`, default `http-metrics`.
+- `edgeKubeletMetrics.port`, default `10350` (`edged` `readOnlyPort`).
+- `edgeKubeletMetrics.scheme`, default `http` (`http` or `https`).
+- `edgeKubeletMetrics.path`, default `/metrics/cadvisor`.
+- `edgeKubeletMetrics.labels`, labels applied to the `Service` and `Endpoints` and matched by the `ServiceMonitor` selector (must not be empty).
+- `edgeKubeletMetrics.endpoints`, default `[]`, list of `{ip, nodeName}` entries for reachable edge nodes. Leave empty to manage `Endpoints` externally.
+- `edgeKubeletMetrics.serviceMonitor.namespace`, default `""` (uses the release namespace), optional namespace override for the `ServiceMonitor`.
+- `edgeKubeletMetrics.serviceMonitor.labels`, default `{}`, labels matching your Prometheus Operator `serviceMonitorSelector` (for example `release: prometheus`).
+- `edgeKubeletMetrics.serviceMonitor.jobLabel`, default `k8s-app`.
+- `edgeKubeletMetrics.serviceMonitor.interval`, default `30s`.
+- `edgeKubeletMetrics.serviceMonitor.honorLabels`, default `true`.
+
+> Note: Direct HTTP scraping requires each edge node to expose `readOnlyPort` (for example by setting `address: "0.0.0.0"` or a reachable node IP in `edgecore.yaml`) and be network-reachable from Prometheus. This does not traverse NAT or firewalls. Because `readOnlyPort` serves unauthenticated HTTP, restrict access to trusted monitoring components.
+
 ## Uninstall
 
 ```
