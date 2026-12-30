@@ -1,8 +1,11 @@
 package client
 
 import (
+	"encoding/json"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
 
@@ -146,4 +149,13 @@ func (s *send) Send(message *model.Message) {
 type MetaServiceInterface interface {
 	InsertOrUpdate(meta *models.Meta) error
 	QueryMeta(key, value string) (*[]string, error)
+}
+
+// statusErrorFrom returns the API error that the cloud sent in place of an object, if data holds one.
+func statusErrorFrom(data []byte) error {
+	var statusErr apierrors.StatusError
+	if json.Unmarshal(data, &statusErr) == nil && statusErr.ErrStatus.Status == metav1.StatusFailure {
+		return &statusErr
+	}
+	return nil
 }

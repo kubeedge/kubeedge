@@ -19,12 +19,15 @@ package client
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/kubeedge/api/apis/componentconfig/edgecore/v1alpha2"
@@ -159,6 +162,66 @@ func TestGetServiceAccountTokenRejectsExpiredWhenOffline(t *testing.T) {
 	c := &serviceAccountToken{send: offlineSend{}}
 	if _, err := c.GetServiceAccountToken(namespace, name, specOf(projectedTTL)); err == nil {
 		t.Fatal("expected an error for an expired cached token")
+	}
+}
+
+// An API error from the cloud is a failed refresh, not an empty token: the
+// cached token is served, and with nothing cached the error is returned.
+func TestGetServiceAccountTokenCloudError(t *testing.T) {
+	const namespace = "default"
+	forbidden := apierrors.NewForbidden(corev1.Resource("serviceaccounts"), "cloud-error", fmt.Errorf("denied"))
+	c := &serviceAccountToken{send: &fakeSend{syncHandler: func(*model.Message) (*model.Message, error) {
+		return model.NewMessage("").FillBody(forbidden), nil
+	}}}
+
+	cacheGeneration(t, "cloud-error-cached", namespace, 50*time.Minute, "tok-cached")
+	got, err := c.GetServiceAccountToken(namespace, "cloud-error-cached", specOf(projectedTTL))
+	if err != nil {
+		t.Fatalf("GetServiceAccountToken: %v", err)
+	}
+	if got.Status.Token != "tok-cached" {
+		t.Errorf("token = %q, want %q", got.Status.Token, "tok-cached")
+	}
+
+	if _, err := c.GetServiceAccountToken(namespace, "cloud-error-uncached", specOf(projectedTTL)); !apierrors.IsForbidden(err) {
+		t.Errorf("err = %v, want Forbidden", err)
+	}
+}
+
+// A cloud error that is not an API error carries no ErrStatus and decodes to a
+// TokenRequest without a token. It is a failed refresh too.
+func TestGetServiceAccountTokenCloudReplyWithoutToken(t *testing.T) {
+	const name, namespace = "cloud-no-token", "default"
+	cacheGeneration(t, name, namespace, 50*time.Minute, "tok-cached")
+	c := &serviceAccountToken{send: &fakeSend{syncHandler: func(*model.Message) (*model.Message, error) {
+		return model.NewMessage("").FillBody(&url.Error{Op: "Post", URL: "https://apiserver", Err: fmt.Errorf("connection refused")}), nil
+	}}}
+
+	got, err := c.GetServiceAccountToken(namespace, name, specOf(projectedTTL))
+	if err != nil {
+		t.Fatalf("GetServiceAccountToken: %v", err)
+	}
+	if got.Status.Token != "tok-cached" {
+		t.Errorf("token = %q, want %q", got.Status.Token, "tok-cached")
+	}
+}
+
+// A cached token that expires while the refresh is outstanding is not served.
+func TestGetServiceAccountTokenExpiresDuringRefresh(t *testing.T) {
+	const name, namespace = "expires-during-refresh", "default"
+	expiry := time.Now().Add(2 * time.Second).Truncate(time.Second)
+	cacheGeneration(t, name, namespace, time.Duration(projectedTTL)*time.Second-time.Until(expiry), "tok-expiring")
+	if _, err := newestCachedGeneration(name, namespace, specOf(projectedTTL)); err != nil {
+		t.Fatalf("precondition failed: %v", err)
+	}
+	forbidden := apierrors.NewForbidden(corev1.Resource("serviceaccounts"), name, fmt.Errorf("denied"))
+	c := &serviceAccountToken{send: &fakeSend{syncHandler: func(*model.Message) (*model.Message, error) {
+		time.Sleep(time.Until(expiry) + 10*time.Millisecond)
+		return model.NewMessage("").FillBody(forbidden), nil
+	}}}
+
+	if _, err := c.GetServiceAccountToken(namespace, name, specOf(projectedTTL)); !apierrors.IsForbidden(err) {
+		t.Errorf("err = %v, want Forbidden", err)
 	}
 }
 

@@ -27,6 +27,8 @@ import (
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/stretchr/testify/assert"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -287,6 +289,14 @@ func TestHandleServiceAccountTokenFromMetaDB(t *testing.T) {
 	assert.Nil(tokenRequest)
 	assert.Contains(err.Error(), "serviceaccount length from meta db is 2")
 
+	emptyTokenContent, err := json.Marshal([]string{"{}"})
+	if err != nil {
+		t.Fatalf("Failed to marshal empty token content: %v", err)
+	}
+	tokenRequest, err = handleServiceAccountTokenFromMetaDB(emptyTokenContent)
+	assert.ErrorContains(err, "serviceaccount token from meta db is empty")
+	assert.Nil(tokenRequest)
+
 	invalidTokenRequestContent, err := json.Marshal([]string{"{invalid json}"})
 	if err != nil {
 		t.Fatalf("Failed to marshal invalid token request content: %v", err)
@@ -332,11 +342,23 @@ func TestHandleServiceAccountTokenFromMetaManager(t *testing.T) {
 
 	emptyContent := []byte("{}")
 	tokenRequest, err = handleServiceAccountTokenFromMetaManager(emptyContent)
-	assert.NoError(err)
-	assert.NotNil(tokenRequest)
-	assert.Empty(tokenRequest.Name)
-	assert.Empty(tokenRequest.Spec.Audiences)
-	assert.Empty(tokenRequest.Status.Token)
+	assert.ErrorContains(err, "service account token from the cloud is empty")
+	assert.Nil(tokenRequest)
+}
+
+func TestHandleServiceAccountToken_NotFound(t *testing.T) {
+	notFound, err := json.Marshal(apierrors.NewNotFound(corev1.Resource("serviceaccounts"), "test-sa"))
+	assert.NoError(t, err)
+
+	result, err := handleServiceAccountTokenFromMetaManager(notFound)
+	assert.Nil(t, result)
+	assert.True(t, apierrors.IsNotFound(err))
+
+	list, err := json.Marshal([]string{string(notFound)})
+	assert.NoError(t, err)
+	result, err = handleServiceAccountTokenFromMetaDB(list)
+	assert.Nil(t, result)
+	assert.EqualError(t, err, "serviceaccount token from meta db is empty")
 }
 
 func TestNewServiceAccount(t *testing.T) {
