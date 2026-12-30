@@ -69,11 +69,11 @@ func (m *Server) serveSocket() error {
 
 	for {
 		conn, err := listener.Accept()
-		klog.Infof("Connected from %s", conn.LocalAddr().String())
 		if err != nil {
 			klog.Errorf("failed to accept with error %+v", err)
 			return fmt.Errorf("failed to accept, error: %+v", err)
 		}
+		klog.Infof("Connected from %s", conn.LocalAddr().String())
 
 		select {
 		case m.pipeKeeper <- struct{}{}:
