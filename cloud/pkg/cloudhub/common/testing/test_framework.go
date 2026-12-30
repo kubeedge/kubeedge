@@ -131,14 +131,14 @@ func (r *ObjectSyncReactor) React(action core.Action) (handled bool, ret runtime
 		// check the objectSync does not exist
 		_, found := r.objectSyncs[objectSync.Name]
 		if found {
-			return true, nil, fmt.Errorf("cannot create objectSync %s: objectSync already exists", objectSync.Name)
+			return true, nil, apierrors.NewAlreadyExists(action.GetResource().GroupResource(), objectSync.Name)
 		}
 
-		// Store the updated object to appropriate places.
-		r.objectSyncs[objectSync.Name] = objectSync
+		// Store a copy, as the API server does not share the object with the client.
+		r.objectSyncs[objectSync.Name] = objectSync.DeepCopy()
 
 		klog.V(4).Infof("created objectSync %s", objectSync.Name)
-		return true, objectSync, nil
+		return true, objectSync.DeepCopy(), nil
 
 	case action.Matches("update", "objectsyncs"):
 		obj := action.(core.UpdateAction).GetObject()
@@ -371,4 +371,133 @@ func NewConfigMapMessage(configMap *v1.ConfigMap, operation string) *beehivemode
 		SetResourceVersion(configMap.ResourceVersion).
 		BuildRouter(modules.EdgeControllerModuleName, "resource", resource, operation).
 		FillBody(configMap)
+}
+
+const (
+	TestClusterNodeName = "cluster-node"
+	TestClusterNodeUID  = "d8e0a2b3-1234-5678-9abc-def012345678"
+)
+
+// NewTestNodeResource creates a cluster-scoped v1.Node for testing non-namespaced resources.
+func NewTestNodeResource(name, UID, resourceVersion string) *v1.Node {
+	return &v1.Node{
+		TypeMeta: v12.TypeMeta{
+			Kind:       "Node",
+			APIVersion: "v1",
+		},
+		ObjectMeta: v12.ObjectMeta{
+			Name:            name,
+			ResourceVersion: resourceVersion,
+			UID:             types.UID(UID),
+		},
+	}
+}
+
+// NewNodeMessage creates a beehive message for a cluster-scoped Node resource.
+// Non-namespaced resources use "null" as the namespace in the resource path.
+func NewNodeMessage(node *v1.Node, operation string) *beehivemodel.Message {
+	resource, err := messagelayer.BuildResource(TestNodeID, "null", "node", node.Name)
+	if err != nil {
+		klog.Warningf("build message resource failed with error: %s", err)
+		return nil
+	}
+	return beehivemodel.NewMessage("").
+		SetResourceVersion(node.ResourceVersion).
+		BuildRouter(modules.EdgeControllerModuleName, "resource", resource, operation).
+		FillBody(node)
+}
+
+// NewClusterObjectSync creates a ClusterObjectSync CR for testing non-namespaced resources.
+func NewClusterObjectSync(object v12.Object, kind string) *v1alpha1.ClusterObjectSync {
+	return &v1alpha1.ClusterObjectSync{
+		ObjectMeta: v12.ObjectMeta{
+			Name: fmt.Sprintf("%s.%s", TestNodeID, object.GetUID()),
+		},
+		Spec: v1alpha1.ObjectSyncSpec{
+			ObjectAPIVersion: "v1",
+			ObjectKind:       kind,
+			ObjectName:       object.GetName(),
+		},
+		Status: v1alpha1.ObjectSyncStatus{
+			ObjectResourceVersion: object.GetResourceVersion(),
+		},
+	}
+}
+
+// ClusterObjectSyncReactor is like ObjectSyncReactor but for clusterObjectSyncs.
+type ClusterObjectSyncReactor struct {
+	clusterObjectSyncs map[string]*v1alpha1.ClusterObjectSync
+	lock               sync.Mutex
+}
+
+// React simulates the API server for clusterObjectSync create, update and get.
+func (r *ClusterObjectSyncReactor) React(action core.Action) (handled bool, ret runtime.Object, err error) {
+	r.lock.Lock()
+	defer r.lock.Unlock()
+
+	switch {
+	case action.Matches("create", "clusterobjectsyncs"):
+		cos := action.(core.CreateAction).GetObject().(*v1alpha1.ClusterObjectSync)
+		if _, found := r.clusterObjectSyncs[cos.Name]; found {
+			return true, nil, apierrors.NewAlreadyExists(action.GetResource().GroupResource(), cos.Name)
+		}
+		r.clusterObjectSyncs[cos.Name] = cos.DeepCopy()
+		return true, cos.DeepCopy(), nil
+
+	case action.Matches("update", "clusterobjectsyncs"):
+		cos := action.(core.UpdateAction).GetObject().(*v1alpha1.ClusterObjectSync)
+		stored, found := r.clusterObjectSyncs[cos.Name]
+		if !found {
+			return true, nil, apierrors.NewNotFound(action.GetResource().GroupResource(), cos.Name)
+		}
+		storedVer, _ := strconv.Atoi(stored.ResourceVersion)
+		if requestedVer, _ := strconv.Atoi(cos.ResourceVersion); storedVer != requestedVer {
+			return true, nil, ErrVersionConflict
+		}
+		cos = cos.DeepCopy()
+		cos.ResourceVersion = strconv.Itoa(storedVer + 1)
+		r.clusterObjectSyncs[cos.Name] = cos
+		return true, cos.DeepCopy(), nil
+
+	case action.Matches("get", "clusterobjectsyncs"):
+		name := action.(core.GetAction).GetName()
+		if cos, found := r.clusterObjectSyncs[name]; found {
+			return true, cos.DeepCopy(), nil
+		}
+		return true, nil, apierrors.NewNotFound(action.GetResource().GroupResource(), name)
+	}
+
+	return false, nil, nil
+}
+
+// CheckClusterObjectSyncs compares expected with the stored clusterObjectSyncs.
+func (r *ClusterObjectSyncReactor) CheckClusterObjectSyncs(expected []*v1alpha1.ClusterObjectSync) error {
+	r.lock.Lock()
+	defer r.lock.Unlock()
+
+	expectedMap := make(map[string]*v1alpha1.ClusterObjectSync)
+	gotMap := make(map[string]*v1alpha1.ClusterObjectSync)
+	for _, c := range expected {
+		c = c.DeepCopy()
+		c.ResourceVersion = ""
+		expectedMap[c.Name] = c
+	}
+	for _, c := range r.clusterObjectSyncs {
+		c = c.DeepCopy()
+		c.ResourceVersion = ""
+		gotMap[c.Name] = c
+	}
+	if !reflect.DeepEqual(expectedMap, gotMap) {
+		return fmt.Errorf("ClusterObjectSync check failed [A-expected, B-got]: %s", diff.ObjectDiff(expectedMap, gotMap))
+	}
+	return nil
+}
+
+// NewClusterObjectSyncReactor creates a ClusterObjectSyncReactor and registers it with client.
+func NewClusterObjectSyncReactor(client *fake.Clientset) *ClusterObjectSyncReactor {
+	reactor := &ClusterObjectSyncReactor{
+		clusterObjectSyncs: make(map[string]*v1alpha1.ClusterObjectSync),
+	}
+	client.AddReactor("*", "clusterobjectsyncs", reactor.React)
+	return reactor
 }

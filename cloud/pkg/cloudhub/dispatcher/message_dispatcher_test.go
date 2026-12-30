@@ -20,9 +20,14 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/golang/mock/gomock"
+	"github.com/stretchr/testify/assert"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/klog/v2"
 
 	"github.com/kubeedge/api/apis/reliablesyncs/v1alpha1"
@@ -33,6 +38,7 @@ import (
 	"github.com/kubeedge/kubeedge/cloud/pkg/cloudhub/common"
 	tf "github.com/kubeedge/kubeedge/cloud/pkg/cloudhub/common/testing"
 	"github.com/kubeedge/kubeedge/cloud/pkg/cloudhub/session"
+	"github.com/kubeedge/kubeedge/cloud/pkg/synccontroller"
 	mockcon "github.com/kubeedge/kubeedge/pkg/viaduct/pkg/conn/testing"
 )
 
@@ -321,6 +327,7 @@ func TestEnqueueAckMessage(t *testing.T) {
 			SessionManager:          manager,
 			objectSyncLister:        objectSyncLister,
 			clusterObjectSyncLister: clusterObjectSyncLister,
+			syncRecordQueue:         newTestSyncRecordQueue(),
 		}
 
 		dispatcher.AddNodeMessagePool(tf.TestNodeID, nmp)
@@ -336,6 +343,12 @@ func TestEnqueueAckMessage(t *testing.T) {
 		}
 
 		dispatcher.enqueueAckMessage(tf.TestNodeID, test.CurrentArriveMessage)
+
+		// Dispatching must not wait for the API server.
+		if actions := client.Actions(); len(actions) != 0 {
+			t.Errorf("Test %q: expected no API calls while dispatching, got %v", test.Name, actions)
+		}
+		drainSyncRecords(dispatcher)
 
 		// Evaluate results
 		if err := reactor.CheckObjectSyncs(test.ExpectedObjectSyncs); err != nil {
@@ -403,5 +416,190 @@ func TestDeleteNodeMessagePool(t *testing.T) {
 	_, exist := dispatcher.NodeMessagePools.Load(tf.TestNodeID)
 	if exist {
 		t.Errorf("expected pool not exist but got it")
+	}
+}
+
+// newTestSyncRecordQueue retries without delay, so tests can drain it synchronously.
+func newTestSyncRecordQueue() workqueue.TypedRateLimitingInterface[syncRecord] {
+	return newSyncRecordQueue(workqueue.NewTypedItemExponentialFailureRateLimiter[syncRecord](0, 0))
+}
+
+func drainSyncRecords(md *messageDispatcher) {
+	for md.syncRecordQueue.Len() > 0 {
+		md.processNextSyncRecord()
+	}
+}
+
+func newTestDispatcher(client *fake.Clientset, cachedObjectSyncs ...*v1alpha1.ObjectSync) *messageDispatcher {
+	objectSyncIndexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+	for _, objectSync := range cachedObjectSyncs {
+		_ = objectSyncIndexer.Add(objectSync)
+	}
+	clusterObjectSyncIndexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+	return &messageDispatcher{
+		reliableClient:          client,
+		objectSyncLister:        synclisters.NewObjectSyncLister(objectSyncIndexer),
+		clusterObjectSyncLister: synclisters.NewClusterObjectSyncLister(clusterObjectSyncIndexer),
+		syncRecordQueue:         newTestSyncRecordQueue(),
+	}
+}
+
+// actionVerbs returns the API calls made by the client, e.g. "create" or "update/status".
+func actionVerbs(client *fake.Clientset) []string {
+	var verbs []string
+	for _, action := range client.Actions() {
+		verb := action.GetVerb()
+		if action.GetSubresource() != "" {
+			verb += "/" + action.GetSubresource()
+		}
+		verbs = append(verbs, verb)
+	}
+	return verbs
+}
+
+func TestInitObjectSync(t *testing.T) {
+	podMsg := tf.NewPodMessage(tf.NewTestPodResource(tf.TestPodName, tf.TestPodUID, "5"), "update")
+	record := newSyncRecord(tf.TestNamespace, synccontroller.BuildObjectSyncName(tf.TestNodeID, tf.TestPodUID), podMsg)
+	objectSyncWithVersion := func(version string) *v1alpha1.ObjectSync {
+		return tf.NewObjectSync(tf.NewTestPodResource(tf.TestPodName, tf.TestPodUID, version), "Pod")
+	}
+
+	tests := []struct {
+		name            string
+		cached          []*v1alpha1.ObjectSync
+		stored          []*v1alpha1.ObjectSync
+		reactorErrors   []tf.ReactorError
+		expected        []*v1alpha1.ObjectSync
+		expectedActions []string
+	}{
+		{
+			name:            "objectSync does not exist",
+			expected:        []*v1alpha1.ObjectSync{objectSyncWithVersion("0")},
+			expectedActions: []string{"create", "update/status"},
+		},
+		{
+			name:     "objectSync with status is in the cache",
+			cached:   []*v1alpha1.ObjectSync{objectSyncWithVersion("5")},
+			stored:   []*v1alpha1.ObjectSync{objectSyncWithVersion("5")},
+			expected: []*v1alpha1.ObjectSync{objectSyncWithVersion("5")},
+		},
+		{
+			name:            "edge ACK created objectSync first, the cache has not caught up",
+			stored:          []*v1alpha1.ObjectSync{objectSyncWithVersion("5")},
+			expected:        []*v1alpha1.ObjectSync{objectSyncWithVersion("5")},
+			expectedActions: []string{"create", "get"},
+		},
+		{
+			name:            "objectSync exists without status",
+			stored:          []*v1alpha1.ObjectSync{objectSyncWithVersion("")},
+			expected:        []*v1alpha1.ObjectSync{objectSyncWithVersion("0")},
+			expectedActions: []string{"create", "get", "update/status"},
+		},
+		{
+			name: "create fails once",
+			reactorErrors: []tf.ReactorError{
+				{Verb: "create", Resource: "objectsyncs", Error: fmt.Errorf("api server unavailable")},
+			},
+			expected:        []*v1alpha1.ObjectSync{objectSyncWithVersion("0")},
+			expectedActions: []string{"create", "create", "update/status"},
+		},
+		{
+			name: "namespace is deleted",
+			reactorErrors: []tf.ReactorError{
+				{Verb: "create", Resource: "objectsyncs", Error: apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, tf.TestNamespace)},
+			},
+			expected:        tf.NoObjectSyncs,
+			expectedActions: []string{"create"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			client := &fake.Clientset{}
+			reactor := tf.NewObjectSyncReactor(client, test.reactorErrors)
+			reactor.AddObjectSyncs(test.stored)
+			dispatcher := newTestDispatcher(client, test.cached...)
+
+			dispatcher.syncRecordQueue.Add(record)
+			drainSyncRecords(dispatcher)
+
+			assert.NoError(t, reactor.CheckObjectSyncs(test.expected))
+			assert.Equal(t, test.expectedActions, actionVerbs(client))
+		})
+	}
+}
+
+// TestFirstSendLostOnDisconnect covers a node that disconnects before it ACKs a
+// resource sent to it for the first time. Its message pool is dropped, so only
+// syncController can resend the resource, which requires an objectSync with a status.
+func TestFirstSendLostOnDisconnect(t *testing.T) {
+	pod := tf.NewTestPodResource(tf.TestPodName, tf.TestPodUID, "7")
+	client := &fake.Clientset{}
+	reactor := tf.NewObjectSyncReactor(client, tf.NoErrors)
+	dispatcher := newTestDispatcher(client)
+	nmp := common.InitNodeMessagePool(tf.TestNodeID)
+	dispatcher.AddNodeMessagePool(tf.TestNodeID, nmp)
+
+	dispatcher.enqueueAckMessage(tf.TestNodeID, tf.NewPodMessage(pod, "update"))
+	nmp.ShutDown()
+	dispatcher.DeleteNodeMessagePool(tf.TestNodeID, nmp)
+	drainSyncRecords(dispatcher)
+
+	expected := tf.NewObjectSync(tf.NewTestPodResource(tf.TestPodName, tf.TestPodUID, "0"), "Pod")
+	assert.NoError(t, reactor.CheckObjectSyncs([]*v1alpha1.ObjectSync{expected}))
+	// syncController resends the pod when its version is newer than the objectSync status.
+	assert.Equal(t, 1, synccontroller.CompareResourceVersion(pod.ResourceVersion, expected.Status.ObjectResourceVersion))
+}
+
+// TestObjectSyncWithACK runs the sync record initialization and the edge ACK
+// (saveSuccessPoint) in both orders, for a namespaced and a cluster scoped
+// resource. Either way, the sync records must end up with the ACKed versions.
+func TestObjectSyncWithACK(t *testing.T) {
+	pod := tf.NewTestPodResource(tf.TestPodName, tf.TestPodUID, "5")
+	node := tf.NewTestNodeResource(tf.TestClusterNodeName, tf.TestClusterNodeUID, "3")
+
+	for _, ackFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("ackFirst=%v", ackFirst), func(t *testing.T) {
+			client := &fake.Clientset{}
+			reactor := tf.NewObjectSyncReactor(client, tf.NoErrors)
+			clusterReactor := tf.NewClusterObjectSyncReactor(client)
+			dispatcher := newTestDispatcher(client)
+			nmp := common.InitNodeMessagePool(tf.TestNodeID)
+			dispatcher.AddNodeMessagePool(tf.TestNodeID, nmp)
+
+			dispatcher.enqueueAckMessage(tf.TestNodeID, tf.NewPodMessage(pod, "update"))
+			dispatcher.enqueueAckMessage(tf.TestNodeID, tf.NewNodeMessage(node, "update"))
+			assert.Empty(t, client.Actions(), "dispatching must not wait for the API server")
+			if !ackFirst {
+				drainSyncRecords(dispatcher)
+			}
+
+			mockController := gomock.NewController(t)
+			mockConn := mockcon.NewMockConnection(mockController)
+			mockConn.EXPECT().Close().Return(nil).AnyTimes()
+			nodeSession := session.NewNodeSession(tf.TestNodeID, tf.TestProjectID, mockConn, time.Minute, nmp, client)
+			mockConn.EXPECT().WriteMessageAsync(gomock.Any()).DoAndReturn(func(msg *beehivemodel.Message) error {
+				nodeSession.ReceiveMessageAck(msg.GetID())
+				return nil
+			}).AnyTimes()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				nodeSession.Start()
+			}()
+			defer func() {
+				nodeSession.Terminating()
+				<-done
+			}()
+
+			acked := func() bool {
+				return reactor.CheckObjectSyncs([]*v1alpha1.ObjectSync{tf.NewObjectSync(pod, "Pod")}) == nil &&
+					clusterReactor.CheckClusterObjectSyncs([]*v1alpha1.ClusterObjectSync{tf.NewClusterObjectSync(node, "Node")}) == nil
+			}
+			assert.Eventually(t, acked, 2*time.Second, 10*time.Millisecond, "ACKed versions should be recorded")
+
+			drainSyncRecords(dispatcher)
+			assert.True(t, acked(), "initialization must not overwrite the ACKed versions")
+		})
 	}
 }
