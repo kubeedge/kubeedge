@@ -2,14 +2,17 @@ package cloudstream
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
+	"k8s.io/klog/v2"
 
 	"github.com/kubeedge/kubeedge/pkg/stream"
 )
@@ -489,4 +492,64 @@ func TestSession_Serve(t *testing.T) {
 			assert.Equal(t, tt.expectedClosed, session.tunnelClosed)
 		})
 	}
+}
+
+func TestSession_ServeLogsDroppedDataOncePerConnection(t *testing.T) {
+	defer klog.CaptureState().Restore()
+	var logs bytes.Buffer
+	klog.LogToStderr(false)
+	klog.SetOutputBySeverity("INFO", &logs) // INFO gets every severity; the others would repeat lines
+
+	tunnel := newMockTunnel()
+	send := func(id uint64, messageType stream.MessageType) {
+		tunnel.AddMessage(websocket.TextMessage, stream.NewMessage(id, messageType, []byte("line\n")).Bytes(), nil)
+	}
+	for i := 0; i < 1000; i++ {
+		send(1, stream.MessageTypeData)
+		send(2, stream.MessageTypeData)
+	}
+	send(1, stream.MessageTypeRemoveConnect)
+	send(2, stream.MessageTypeData)
+	send(2, stream.MessageTypeRemoveConnect)
+	send(3, stream.MessageTypeRemoveConnect) // closed without late data: nothing to log
+	// Data the edge had already read when it ended the connection.
+	send(1, stream.MessageTypeData)
+	send(2, stream.MessageTypeData)
+	send(3, stream.MessageTypeData)
+
+	// Connection 1 is already deleted. The client of connection 2 has gone, but its handler has not returned yet.
+	reader, writer := io.Pipe()
+	assert.NoError(t, reader.CloseWithError(errors.New("http2: stream closed")))
+	leaving := &ContainerLogsConnection{MessageID: 2, flush: writer, edgePeerStop: make(chan struct{}, 2), closeChan: make(chan bool)}
+	session := &Session{
+		sessionID:     "test-session",
+		tunnel:        tunnel,
+		apiServerConn: map[uint64]APIServerConnection{2: leaving},
+		apiConnlock:   &sync.RWMutex{},
+	}
+	session.Serve()
+	klog.Flush()
+
+	for _, line := range []string{
+		"dropping the data of apiServer connection id 1, its client has gone",
+		"the edge ended apiServer connection id 1, dropped 1000 data messages",
+		"dropping the data of apiServer connection id 2, the write to its client failed: http2: stream closed",
+		"the edge ended apiServer connection id 2, dropped 1001 data messages",
+	} {
+		assert.Equal(t, 1, strings.Count(logs.String(), line), line)
+	}
+	assert.NotContains(t, logs.String(), "connection id 3")
+	assert.Empty(t, session.droppedMessages)
+}
+
+func TestEndedConnectionsKeepsTheLastIDs(t *testing.T) {
+	var ended endedConnections
+	for id := uint64(1); id <= endedConnectionsKept+10; id++ {
+		ended.add(id)
+		ended.add(id) // the edge may send RemoveConnect again
+	}
+	assert.Len(t, ended.ids, endedConnectionsKept)
+	assert.False(t, ended.has(10))
+	assert.True(t, ended.has(11))
+	assert.True(t, ended.has(endedConnectionsKept+10))
 }
