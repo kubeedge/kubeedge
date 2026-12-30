@@ -24,13 +24,41 @@ import (
 	"time"
 
 	"github.com/apache/iotdb-client-go/v2/client"
+	"k8s.io/klog/v2"
 )
 
 const (
 	defaultPoolSize   = 4
 	minReconnectDelay = time.Second
 	maxReconnectDelay = 30 * time.Second
+	// defaultCallTimeout bounds every call on a session. The Go client only
+	// has a connect timeout, so a call on a connection that was dropped
+	// silently, for example by a NAT or a firewall, would never return.
+	defaultCallTimeout = 10 * time.Second
 )
+
+// errCallTimeout reports that a call on a session did not return in time.
+var errCallTimeout = errors.New("iotdb call did not return")
+
+// callWithTimeout runs fn on session and gives up after timeout. A call that
+// times out keeps running in the background and the session is closed once it
+// returns, so the caller must not use the session again.
+func callWithTimeout(session iotdbSession, timeout time.Duration, fn func(iotdbSession) error) error {
+	done := make(chan error, 1)
+	go func() { done <- fn(session) }()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		go func() {
+			<-done
+			_ = session.Close()
+		}()
+		return fmt.Errorf("%w within %s", errCallTimeout, timeout)
+	}
+}
 
 // iotdbSession is the subset of the IoTDB client used by the writers. Table
 // sessions only implement Insert and tree sessions only implement InsertRecord.
@@ -104,7 +132,7 @@ func needsReconnect(err error) bool {
 // isRetryable reports whether a failed initialization can be retried later.
 func isRetryable(err error) bool {
 	var connErr *connectError
-	return errors.As(err, &connErr) || needsReconnect(err)
+	return errors.As(err, &connErr) || errors.Is(err, errCallTimeout) || needsReconnect(err)
 }
 
 type poolKey struct {
@@ -142,6 +170,7 @@ type sessionPool struct {
 	nextAttempt time.Time
 	lastErr     error
 	open        func(*IoTDBClientConfig) (iotdbSession, error)
+	callTimeout time.Duration
 }
 
 var (
@@ -165,6 +194,8 @@ func newSessionPool(config IoTDBClientConfig, size int) *sessionPool {
 		now:    time.Now,
 		slots:  make(chan struct{}, size),
 		open:   openSessionFunc,
+
+		callTimeout: defaultCallTimeout,
 	}
 	for i := 0; i < size; i++ {
 		p.idle = append(p.idle, &pooledSession{})
@@ -305,9 +336,15 @@ func (p *sessionPool) connect() (iotdbSession, error) {
 	session, err := p.open(&p.config)
 	precision := 0
 	if err == nil && needPrecision {
-		precision, err = detectTimestampPrecision(session)
+		err = callWithTimeout(session, p.callTimeout, func(s iotdbSession) error {
+			var detectErr error
+			precision, detectErr = detectTimestampPrecision(s)
+			return detectErr
+		})
 		if err != nil {
-			_ = session.Close()
+			if !errors.Is(err, errCallTimeout) {
+				_ = session.Close()
+			}
 			session = nil
 		}
 	}
@@ -331,7 +368,9 @@ func (p *sessionPool) connect() (iotdbSession, error) {
 
 // withSession runs fn on a pooled session. If fn fails because the session is
 // no longer usable, the session is closed and fn is retried once on a newly
-// opened session.
+// opened session. If fn does not return within the call timeout, the session
+// is dropped and the error is returned without a retry, because the server
+// may still apply the call. The next call opens a new session.
 func (p *sessionPool) withSession(fn func(iotdbSession) error) error {
 	ps, err := p.take()
 	if err != nil {
@@ -351,7 +390,12 @@ func (p *sessionPool) withSession(fn func(iotdbSession) error) error {
 			}
 			ps.session = session
 		}
-		err := fn(ps.session)
+		err := callWithTimeout(ps.session, p.callTimeout, fn)
+		if errors.Is(err, errCallTimeout) {
+			ps.session = nil
+			klog.Warningf("iotdb call to %s did not return within %s, dropping the session", p.config.Addr, p.callTimeout)
+			return err
+		}
 		if err == nil || !needsReconnect(err) {
 			return err
 		}

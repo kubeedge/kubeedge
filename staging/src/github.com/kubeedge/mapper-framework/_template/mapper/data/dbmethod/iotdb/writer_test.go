@@ -41,6 +41,9 @@ type fakeServer struct {
 	opened    int
 	sessions  []*fakeSession
 	insertErr []error
+	// blockInsert makes inserts wait until it is closed, like a call on a
+	// connection that was dropped silently.
+	blockInsert chan struct{}
 }
 
 func newFakeServer() *fakeServer {
@@ -83,6 +86,7 @@ func (f *fakeSession) nextInsertErr() error {
 }
 
 func (f *fakeSession) Insert(tablet *client.Tablet) error {
+	f.waitIfBlocked()
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	if err := f.nextInsertErr(); err != nil {
@@ -93,6 +97,7 @@ func (f *fakeSession) Insert(tablet *client.Tablet) error {
 }
 
 func (f *fakeSession) InsertRecord(deviceID string, measurements []string, dataTypes []client.TSDataType, values []interface{}, timestamp int64) error {
+	f.waitIfBlocked()
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	if err := f.nextInsertErr(); err != nil {
@@ -161,7 +166,24 @@ func (f *fakeSession) QueryRows(sql string) ([]map[string]string, error) {
 	return nil, errors.New("unexpected query " + sql)
 }
 
+func (f *fakeSession) waitIfBlocked() {
+	f.server.mu.Lock()
+	block := f.server.blockInsert
+	f.server.mu.Unlock()
+	if block != nil {
+		<-block
+	}
+}
+
+func (f *fakeSession) isClosed() bool {
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	return f.closed
+}
+
 func (f *fakeSession) Close() error {
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
 	f.closed = true
 	return nil
 }
