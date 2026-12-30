@@ -60,10 +60,14 @@ type MockMessageLayer struct {
 	ReceivedMessages []model.Message
 	ResponseMessages []model.Message
 	SendMessages     []model.Message
+	podDeletes       chan model.Message
 }
 
 func (m *MockMessageLayer) Send(message model.Message) error {
 	m.SendMessages = append(m.SendMessages, message)
+	if m.podDeletes != nil && message.GetOperation() == model.DeleteOperation {
+		m.podDeletes <- message
+	}
 	return nil
 }
 
@@ -587,6 +591,21 @@ func TestPodStatusErrorPaths(t *testing.T) {
 		t.Fatalf("Failed to create test pod: %v", err)
 	}
 
+	mockMessageLayer.podDeletes = make(chan model.Message, 2)
+	checkDelete := func(name string, uid types.UID) {
+		t.Helper()
+		select {
+		case msg := <-mockMessageLayer.podDeletes:
+			deleted, ok := msg.Content.(*corev1.Pod)
+			require.True(t, ok)
+			require.Equal(t, podNamespace, deleted.Namespace)
+			require.Equal(t, name, deleted.Name)
+			require.Equal(t, uid, deleted.UID, "delete must target the Pod that reported status")
+		case <-time.After(5 * time.Second):
+			t.Fatalf("Timed out waiting for delete of %s/%s", podNamespace, name)
+		}
+	}
+
 	// Test case 1: Pod not found
 	msg1 := createPodStatusMessage(
 		"test-pod-status-not-found",
@@ -598,7 +617,7 @@ func TestPodStatusErrorPaths(t *testing.T) {
 	)
 
 	UC.podStatusChan <- msg1
-	time.Sleep(500 * time.Millisecond)
+	checkDelete("non-existent-pod", podUID)
 
 	// Test case 2: UID mismatch
 	msg2 := createPodStatusMessage(
@@ -611,7 +630,7 @@ func TestPodStatusErrorPaths(t *testing.T) {
 	)
 
 	UC.podStatusChan <- msg2
-	time.Sleep(500 * time.Millisecond)
+	checkDelete(podName, wrongUID)
 
 	// Test case 3: Pod with deletionTimestamp and terminal phase
 	pod.DeletionTimestamp = &metav1.Time{Time: time.Now()}

@@ -444,7 +444,7 @@ func (uc *UpstreamController) updatePodStatus() {
 							continue
 						}
 						pod := &v1.Pod{}
-						pod.Namespace, pod.Name = namespace, podStatus.Name
+						pod.Namespace, pod.Name, pod.UID = namespace, podStatus.Name, podStatus.UID
 						delMsg.Content = pod
 						delMsg.BuildRouter(modules.EdgeControllerModuleName, constants.GroupResource, resource, model.DeleteOperation)
 						if err := uc.messageLayer.Send(*delMsg); err != nil {
