@@ -20,8 +20,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -71,9 +73,12 @@ func TestApplicationGC(t *testing.T) {
 
 			connect.SetConnected(true)
 
-			app, err := a.Generate(ctx, "get", metav1.GetOptions{}, nil)
+			app, err := a.Generate(ctx, metaserver.Watch, metav1.ListOptions{Watch: true}, nil)
 			if err != nil {
 				t.Fatalf("Unexpected error generating application: %v", err)
+			}
+			if _, ok := a.Applications.Load(app.Identifier()); !ok {
+				t.Fatal("Watch application not stored")
 			}
 			app.Close()
 			// make sure that the last closing time is more than 5 minutes from now
@@ -156,7 +161,11 @@ func TestGenerate(t *testing.T) {
 					t.Error("Expected application but got nil")
 				} else {
 					stored, ok := a.Applications.Load(app.Identifier())
-					if !ok {
+					if tt.verb != metaserver.Watch {
+						if ok {
+							t.Error("Only watch applications should be stored")
+						}
+					} else if !ok {
 						t.Error("Application not stored")
 					} else if stored != app {
 						t.Error("Stored application doesn't match returned application")
@@ -638,7 +647,7 @@ func TestAgentCloseApplication(t *testing.T) {
 		})
 	defer sendSyncPatch.Reset()
 
-	app, err := a.Generate(ctx, "get", metav1.GetOptions{}, nil)
+	app, err := a.Generate(ctx, metaserver.Watch, metav1.ListOptions{Watch: true}, nil)
 	if err != nil {
 		t.Fatalf("Unexpected error generating application: %v", err)
 	}
@@ -653,6 +662,141 @@ func TestAgentCloseApplication(t *testing.T) {
 	_, exists = a.Applications.Load(app.Identifier())
 	if exists {
 		t.Errorf("Application not removed after CloseApplication")
+	}
+}
+
+func TestGenerateSharesOnlyWatches(t *testing.T) {
+	setupTestEnvironment()
+	a := &Agent{}
+
+	tests := []struct {
+		verb   metaserver.ApplicationVerb
+		option interface{}
+		shared bool
+	}{
+		{verb: metaserver.Watch, option: metav1.ListOptions{Watch: true}, shared: true},
+		{verb: metaserver.Get, option: metav1.GetOptions{}, shared: false},
+		{verb: metaserver.List, option: metav1.ListOptions{}, shared: false},
+		{verb: metaserver.Create, option: metav1.CreateOptions{}, shared: false},
+		{verb: metaserver.Delete, option: metav1.DeleteOptions{}, shared: false},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.verb), func(t *testing.T) {
+			first, err := a.Generate(createTestRequestContext(), tt.verb, tt.option, nil)
+			if err != nil {
+				t.Fatalf("Unexpected error generating application: %v", err)
+			}
+			second, err := a.Generate(createTestRequestContext(), tt.verb, tt.option, nil)
+			if err != nil {
+				t.Fatalf("Unexpected error generating application: %v", err)
+			}
+			if first.Identifier() != second.Identifier() {
+				t.Fatalf("Expected identical requests to have the same identifier")
+			}
+			if shared := first == second; shared != tt.shared {
+				t.Errorf("Expected shared=%v for %s but got %v", tt.shared, tt.verb, shared)
+			}
+		})
+	}
+}
+
+// An identical GET sent while another one is in flight must get its own
+// answer, not the older answer of the first GET.
+func TestConcurrentGetsAreNotShared(t *testing.T) {
+	setupTestEnvironment()
+
+	firstSent, releaseFirst := make(chan struct{}), make(chan struct{})
+	var sent int32
+	sendSyncPatch := gomonkey.ApplyFunc(beehiveContext.SendSync,
+		func(module string, message model.Message, _ time.Duration) (model.Message, error) {
+			// agents started by earlier tests may still sync their watches
+			if message.GetResource() == metaserver.WatchAppSync {
+				return mockSendSync(module, message, 0)
+			}
+			n := atomic.AddInt32(&sent, 1)
+			if n == 1 {
+				close(firstSent)
+				<-releaseFirst
+			}
+			respMsg := model.NewMessage("").SetRoute(module, module)
+			respMsg.Content = &metaserver.Application{
+				Status:   metaserver.Approved,
+				RespBody: []byte(strconv.Itoa(int(n))),
+			}
+			return *respMsg, nil
+		})
+	defer sendSyncPatch.Reset()
+
+	a := &Agent{}
+	get := func(result chan<- string) {
+		app, err := a.Generate(createTestRequestContext(), metaserver.Get, metav1.GetOptions{}, nil)
+		if err != nil {
+			t.Errorf("Unexpected error generating application: %v", err)
+			result <- ""
+			return
+		}
+		defer app.Close()
+		if err := a.Apply(app); err != nil {
+			t.Errorf("Unexpected error applying application: %v", err)
+		}
+		body, _ := app.RespContent().([]byte)
+		result <- string(body)
+	}
+
+	first, second := make(chan string, 1), make(chan string, 1)
+	go get(first)
+	select {
+	case <-firstSent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("The first GET was not sent")
+	}
+
+	go get(second)
+	select {
+	case body := <-second:
+		if body != "2" {
+			t.Errorf("Expected the second GET to get its own answer %q but got %q", "2", body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("The second GET waited for the first one instead of being sent on its own")
+	}
+
+	close(releaseFirst)
+	select {
+	case body := <-first:
+		if body != "1" {
+			t.Errorf("Expected the first GET to get %q but got %q", "1", body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("The first GET did not return")
+	}
+}
+
+func TestListWatchApplicationsSendsOnlyRequest(t *testing.T) {
+	setupTestEnvironment()
+	a := &Agent{}
+
+	app, err := a.Generate(createTestRequestContext(), metaserver.Watch, metav1.ListOptions{Watch: true}, nil)
+	if err != nil {
+		t.Fatalf("Unexpected error generating application: %v", err)
+	}
+	app.UpdateFromResponse(&metaserver.Application{
+		Status:   metaserver.Approved,
+		Reason:   "approved",
+		RespBody: []byte("body"),
+	})
+
+	watchApps := a.listWatchApplications()
+	got, ok := watchApps[app.Identifier()]
+	if !ok {
+		t.Fatal("Watch application not found in result")
+	}
+	if got.Key != app.Key || got.Verb != metaserver.Watch || got.Nodename != testNodeName ||
+		string(got.Option) != string(app.Option) || got.Subresource != app.Subresource {
+		t.Errorf("Expected the request of the watch application but got %+v", got)
+	}
+	if got.Status != "" || got.Reason != "" || len(got.RespBody) != 0 {
+		t.Errorf("Expected no result fields in the synced watch application but got %+v", got)
 	}
 }
 

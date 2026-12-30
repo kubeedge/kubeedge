@@ -42,7 +42,7 @@ var DefaultAgent = NewApplicationAgent()
 
 // Agent used for generating application and do apply
 type Agent struct {
-	Applications sync.Map //store struct application
+	Applications sync.Map // store watch applications, other requests are not shared
 	// watchSyncQueue store the watch request sync message
 	watchSyncQueue workqueue.RateLimitingInterface
 }
@@ -80,7 +80,14 @@ func (a *Agent) Generate(ctx context.Context, verb metaserver.ApplicationVerb, o
 	if err != nil {
 		return nil, err
 	}
-	store, ok := a.Applications.LoadOrStore(app.Identifier(), app)
+	id := app.Identifier()
+	// Only identical watches share one application. Any other request is sent
+	// on its own, so it never gets an answer older than the request and two
+	// identical writes are not merged into one.
+	if verb != metaserver.Watch {
+		return app, nil
+	}
+	store, ok := a.Applications.LoadOrStore(id, app)
 	if ok {
 		app = store.(*metaserver.Application)
 		app.Add()
@@ -90,21 +97,27 @@ func (a *Agent) Generate(ctx context.Context, verb metaserver.ApplicationVerb, o
 }
 
 func (a *Agent) Apply(app *metaserver.Application) error {
-	store, ok := a.Applications.Load(app.Identifier())
-	if !ok {
-		return fmt.Errorf("application %v has not been registered to agent", app.String())
+	if app.Verb == metaserver.Watch {
+		store, ok := a.Applications.Load(app.Identifier())
+		if !ok {
+			return fmt.Errorf("application %v has not been registered to agent", app.String())
+		}
+		app = store.(*metaserver.Application)
 	}
-	app = store.(*metaserver.Application)
 	switch app.GetStatus() {
 	case metaserver.PreApplying:
-		go a.doApply(app)
+		if app.TryStartApplying() {
+			go a.doApply(app)
+		}
 	case metaserver.Completed:
-		app.Reset()
-		go a.doApply(app)
+		if app.TryResetAndStartApplying() {
+			go a.doApply(app)
+		}
 	case metaserver.Rejected:
-		return &app.Error
+		appErr := app.GetError()
+		return &appErr
 	case metaserver.Failed:
-		return errors.New(app.Reason)
+		return errors.New(app.GetReason())
 	case metaserver.Approved:
 		return nil
 	case metaserver.InApplying:
@@ -112,10 +125,11 @@ func (a *Agent) Apply(app *metaserver.Application) error {
 	}
 	app.Wait()
 	if app.GetStatus() == metaserver.Rejected {
-		return &app.Error
+		appErr := app.GetError()
+		return &appErr
 	}
 	if app.GetStatus() != metaserver.Approved {
-		return errors.New(app.Reason)
+		return errors.New(app.GetReason())
 	}
 	return nil
 }
@@ -123,32 +137,32 @@ func (a *Agent) Apply(app *metaserver.Application) error {
 func (a *Agent) doApply(app *metaserver.Application) {
 	defer app.Cancel()
 	// encapsulate as a message
-	app.Status = metaserver.InApplying
 	msg := model.NewMessage("").SetRoute(metaserver.MetaServerSource, modules.DynamicControllerModuleGroup).FillBody(app)
 	msg.SetResourceOperation("null", "null")
 	resp, err := beehiveContext.SendSync(edgemodule.EdgeHubModuleName, *msg, 10*time.Second)
 	if err != nil {
-		app.Status = metaserver.Failed
-		app.Reason = fmt.Sprintf("failed to access cloud Application center: %v", err)
+		app.SetStatus(metaserver.Failed)
+		app.SetReason(fmt.Sprintf("failed to access cloud Application center: %v", err))
 		return
 	}
 
 	retApp, err := metaserver.MsgToApplication(resp)
 	if err != nil {
-		app.Status = metaserver.Failed
-		app.Reason = fmt.Sprintf("failed to get Application from resp msg: %v", err)
+		app.SetStatus(metaserver.Failed)
+		app.SetReason(fmt.Sprintf("failed to get Application from resp msg: %v", err))
 		return
 	}
 
-	//merge returned application to local application
-	app.Status = retApp.Status
-	app.Reason = retApp.Reason
-	app.Error = retApp.Error
-	app.RespBody = retApp.RespBody
+	// merge returned application to local application under a single lock
+	app.UpdateFromResponse(retApp)
 }
 
 func (a *Agent) CloseApplication(appID string) {
-	a.Applications.Delete(appID)
+	if v, ok := a.Applications.LoadAndDelete(appID); ok {
+		// Cancel the application context to release any goroutines blocked in Wait()
+		app := v.(*metaserver.Application)
+		app.Cancel()
+	}
 	a.SyncWatchAppOnConnected()
 }
 
@@ -207,7 +221,9 @@ func (a *Agent) syncWatchApplications() error {
 		return err
 	}
 
-	klog.Errorf("failed to process watch apps: %+v", failedWatchApps)
+	if len(failedWatchApps) > 0 {
+		klog.Warningf("failed to process watch apps: %+v", failedWatchApps)
+	}
 
 	return nil
 }
@@ -220,7 +236,17 @@ func (a *Agent) listWatchApplications() map[string]metaserver.Application {
 			return true
 		}
 
-		watchApps[app.ID] = *app
+		// Copy only the request. The cloud needs nothing else, and the result
+		// fields may be written by doApply at the same time.
+		watchApps[app.ID] = metaserver.Application{
+			ID:          app.ID,
+			Key:         app.Key,
+			Verb:        app.Verb,
+			Nodename:    app.Nodename,
+			Option:      app.Option,
+			ReqBody:     app.ReqBody,
+			Subresource: app.Subresource,
+		}
 		return true
 	})
 
