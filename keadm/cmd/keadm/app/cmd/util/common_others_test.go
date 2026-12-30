@@ -1395,3 +1395,35 @@ func TestCompressFollowsSymlink(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, content, got)
 }
+
+// A symlink that cannot be resolved must be skipped, not fail the whole
+// archive, so the rest of the data is still collected.
+func TestCompressSkipsBrokenSymlink(t *testing.T) {
+	testDir := t.TempDir()
+	good := filepath.Join(testDir, "good.txt")
+	assert.NoError(t, os.WriteFile(good, []byte("keep me"), 0644))
+
+	broken := filepath.Join(testDir, "broken.txt")
+	assert.NoError(t, os.Symlink(filepath.Join(testDir, "gone.txt"), broken))
+
+	tarPath := filepath.Join(t.TempDir(), "archive.tar")
+	err := Compress(tarPath, []string{testDir})
+	assert.NoError(t, err)
+
+	f, err := os.Open(tarPath)
+	assert.NoError(t, err)
+	defer f.Close()
+
+	names := map[string]bool{}
+	tr := tar.NewReader(f)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		assert.NoError(t, err)
+		names[filepath.Base(hdr.Name)] = true
+	}
+	assert.True(t, names["good.txt"], "resolvable file should be archived")
+	assert.False(t, names["broken.txt"], "broken symlink should be skipped")
+}

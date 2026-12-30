@@ -370,12 +370,17 @@ func Compress(tarName string, paths []string) (err error) {
 			// A symlink's FileInfo reports size 0, but io.Copy below follows the
 			// link and writes the target's bytes, which overflows the header and
 			// fails with "archive/tar: write too long". Use the target's info so
-			// the header size matches the content that is written.
+			// the header size matches the content that is written. A link whose
+			// target cannot be resolved, for example a dangling link whose target
+			// is gone, is skipped so the rest of the data is still collected.
 			if finfo.Mode()&os.ModeSymlink != 0 {
-				finfo, err = os.Stat(file)
-				if err != nil {
-					return err
+				target, statErr := os.Stat(file)
+				if statErr != nil {
+					dest, _ := os.Readlink(file)
+					fmt.Printf("skip %s -> %s: %v\n", file, dest, statErr)
+					return nil
 				}
+				finfo = target
 			}
 
 			// fill in header info using func FileInfoHeader
