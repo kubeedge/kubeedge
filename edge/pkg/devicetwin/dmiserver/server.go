@@ -58,13 +58,23 @@ const (
 
 type server struct {
 	pb.UnimplementedDeviceManagerServiceServer
-	limiter  *rate.Limiter
-	dmiCache *dmicache.DMICache
+	limiter         *rate.Limiter
+	registerLimiter *rate.Limiter
+	dmiCache        *dmicache.DMICache
+}
+
+func newServer(cache *dmicache.DMICache) *server {
+	return &server{
+		limiter: rate.NewLimiter(rate.Every(Limit*time.Millisecond), Burst),
+		// A separate limiter, so device reports can't use up the tokens a mapper needs to register.
+		registerLimiter: rate.NewLimiter(rate.Every(Limit*time.Millisecond), Burst),
+		dmiCache:        cache,
+	}
 }
 
 func (s *server) MapperRegister(_ctx context.Context, in *pb.MapperRegisterRequest,
 ) (*pb.MapperRegisterResponse, error) {
-	if !s.limiter.Allow() {
+	if !s.registerLimiter.Allow() {
 		return nil, fmt.Errorf("fail to register mapper because of too many request: %s", in.Mapper.Name)
 	}
 
@@ -242,13 +252,8 @@ func StartDMIServer(cache *dmicache.DMICache) error {
 		return fmt.Errorf("fail to create listener with err: %v", err)
 	}
 
-	limiter := rate.NewLimiter(rate.Every(Limit*time.Millisecond), Burst)
-
 	s := grpc.NewServer()
-	pb.RegisterDeviceManagerServiceServer(s, &server{
-		limiter:  limiter,
-		dmiCache: cache,
-	})
+	pb.RegisterDeviceManagerServiceServer(s, newServer(cache))
 	reflection.Register(s)
 
 	if err := s.Serve(lis); err != nil {
