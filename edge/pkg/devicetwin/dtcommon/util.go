@@ -232,7 +232,7 @@ func dataToAny(v interface{}) (*anypb.Any, error) {
 		}
 		return anyInt, nil
 	case float64:
-		floatWrapper := wrapperspb.Float(float32(m))
+		floatWrapper := wrapperspb.Double(m)
 		anyFloat, err := anypb.New(floatWrapper)
 		if err != nil {
 			klog.Errorf("anypb new error: %v", err)

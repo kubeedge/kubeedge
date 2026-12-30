@@ -18,9 +18,11 @@ package dtcommon
 
 import (
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -255,13 +257,28 @@ func TestDataToAny(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name:  "float64 value",
-			input: float64(6.28),
+			name:  "float64 value not exactly representable as float32",
+			input: float64(16777217),
 			want: func() *anypb.Any {
-				a, _ := anypb.New(wrapperspb.Float(float32(6.28)))
+				a, _ := anypb.New(wrapperspb.Double(16777217))
 				return a
 			}(),
-			wantErr: false,
+		},
+		{
+			name:  "float64 value above float32 range",
+			input: float64(math.MaxFloat64),
+			want: func() *anypb.Any {
+				a, _ := anypb.New(wrapperspb.Double(math.MaxFloat64))
+				return a
+			}(),
+		},
+		{
+			name:  "float64 value below float32 resolution",
+			input: float64(math.SmallestNonzeroFloat64),
+			want: func() *anypb.Any {
+				a, _ := anypb.New(wrapperspb.Double(math.SmallestNonzeroFloat64))
+				return a
+			}(),
 		},
 		{
 			name:  "bool value",
@@ -288,7 +305,7 @@ func TestDataToAny(t *testing.T) {
 				return
 			}
 			assert.NoError(t, err)
-			assert.Equal(t, tt.want.TypeUrl, got.TypeUrl)
+			assert.True(t, proto.Equal(tt.want, got), "dataToAny(%v) = %v, want %v", tt.input, got, tt.want)
 		})
 	}
 }
