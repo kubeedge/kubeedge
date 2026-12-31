@@ -29,6 +29,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	securejoin "github.com/cyphar/filepath-securejoin"
 
@@ -72,6 +73,10 @@ const (
 
 	latestReleaseVersionURL = "https://kubeedge.io/latestversion"
 	RetryTimes              = 5
+
+	// latestVersionTimeout bounds the request for the latest release version
+	// so keadm cannot hang indefinitely when the endpoint stalls.
+	latestVersionTimeout = 30 * time.Second
 
 	APT    string = "apt"
 	YUM    string = "yum"
@@ -172,7 +177,8 @@ func RunningModule() (types.ModuleRunning, error) {
 // GetLatestVersion return the latest non-prerelease, non-draft version of kubeedge in releases
 func GetLatestVersion() (string, error) {
 	// curl https://kubeedge.io/latestversion
-	resp, err := http.Get(latestReleaseVersionURL)
+	client := &http.Client{Timeout: latestVersionTimeout}
+	resp, err := client.Get(latestReleaseVersionURL)
 	if err != nil {
 		return "", fmt.Errorf("failed to get latest version from %s: %v", latestReleaseVersionURL, err)
 	}
