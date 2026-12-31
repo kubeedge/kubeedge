@@ -137,8 +137,8 @@ func (cs *controllerServer) CreateVolume(_ context.Context, req *csi.CreateVolum
 	createVolumeResponse := &csi.CreateVolumeResponse{
 		Volume: &csi.Volume{
 			VolumeId:      response.Volume.VolumeId,
-			CapacityBytes: req.GetCapacityRange().GetRequiredBytes(),
-			VolumeContext: req.GetParameters(),
+			CapacityBytes: response.Volume.CapacityBytes,
+			VolumeContext: response.Volume.VolumeContext,
 		},
 	}
 	if req.GetVolumeContentSource() != nil {
