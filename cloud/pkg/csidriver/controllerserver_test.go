@@ -17,14 +17,99 @@ limitations under the License.
 package csidriver
 
 import (
+	"encoding/json"
 	"testing"
 
+	"github.com/agiledragon/gomonkey/v2"
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/net/context"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/kubeedge/beehive/pkg/core/model"
 )
+
+func TestCreateVolumePreservesDriverMetadata(t *testing.T) {
+	tests := []struct {
+		name       string
+		capacity   *csi.CapacityRange
+		parameters map[string]string
+		volume     *csi.Volume
+	}{
+		{
+			name:       "driver_generated_metadata",
+			capacity:   &csi.CapacityRange{RequiredBytes: 1024, LimitBytes: 4096},
+			parameters: map[string]string{"storagePool": "pool-a"},
+			volume: &csi.Volume{
+				VolumeId:      "volume-a",
+				CapacityBytes: 4096,
+				VolumeContext: map[string]string{"exportPath": "/volumes/volume-a"},
+			},
+		},
+		{
+			name:       "unknown_capacity_and_no_context",
+			capacity:   &csi.CapacityRange{RequiredBytes: 1024},
+			parameters: map[string]string{"storagePool": "pool-a"},
+			volume:     &csi.Volume{VolumeId: "volume-a"},
+		},
+		{
+			name: "omitted_capacity_request",
+			volume: &csi.Volume{
+				VolumeId:      "volume-a",
+				CapacityBytes: 4096,
+				VolumeContext: map[string]string{"exportPath": "/volumes/volume-a"},
+			},
+		},
+		{
+			name:       "matching_metadata",
+			capacity:   &csi.CapacityRange{RequiredBytes: 4096},
+			parameters: map[string]string{"storagePool": "pool-a"},
+			volume: &csi.Volume{
+				VolumeId:      "volume-a",
+				CapacityBytes: 4096,
+				VolumeContext: map[string]string{"storagePool": "pool-a"},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The CSI response is carried as base64-encoded JSON in the message envelope.
+			body, err := json.Marshal(&csi.CreateVolumeResponse{Volume: tt.volume})
+			require.NoError(t, err)
+			message := model.NewMessage("").BuildRouter("", "", "", model.ResponseOperation).FillBody(body)
+			wire, err := json.Marshal(message)
+			require.NoError(t, err)
+
+			patches := gomonkey.ApplyFuncReturn(sendToKubeEdge, string(wire), nil)
+			defer patches.Reset()
+
+			req := &csi.CreateVolumeRequest{
+				Name:          "pvc-a",
+				CapacityRange: tt.capacity,
+				Parameters:    tt.parameters,
+				VolumeCapabilities: []*csi.VolumeCapability{{
+					AccessType: &csi.VolumeCapability_Mount{
+						Mount: &csi.VolumeCapability_MountVolume{},
+					},
+					AccessMode: &csi.VolumeCapability_AccessMode{
+						Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
+					},
+				}},
+			}
+			cs := newControllerServer("edge-node", "unix:///unused-csi.sock")
+			got, err := cs.CreateVolume(context.Background(), req)
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			require.NotNil(t, got.Volume)
+			assert.Equal(t, tt.volume.VolumeId, got.Volume.VolumeId)
+			assert.Equal(t, tt.volume.CapacityBytes, got.Volume.CapacityBytes, "driver capacity must be preserved")
+			assert.Equal(t, tt.volume.VolumeContext, got.Volume.VolumeContext, "driver volume context must be preserved")
+		})
+	}
+}
 
 func TestNewControllerServer(t *testing.T) {
 	assert := assert.New(t)
