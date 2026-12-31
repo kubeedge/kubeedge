@@ -348,7 +348,7 @@ func TestConvertDevice(t *testing.T) {
 				},
 			},
 			wantErr: true,
-			errMsg:  "json: unsupported type: chan int",
+			errMsg:  "chan int does not support converting to any",
 		},
 		{
 			name: "device with invalid property visitor config",
@@ -371,7 +371,7 @@ func TestConvertDevice(t *testing.T) {
 				},
 			},
 			wantErr: true,
-			errMsg:  "json: unsupported type: chan int",
+			errMsg:  "chan int does not support converting to any",
 		},
 		{
 			name: "device with nil property",
@@ -597,7 +597,7 @@ func TestConvertDeviceProperty(t *testing.T) {
 				},
 			},
 			wantErr: true,
-			errMsg:  "failed to marshal property",
+			errMsg:  "func() does not support converting to any",
 		},
 		{
 			name: "visitor config data conversion error",
@@ -650,6 +650,7 @@ func TestConvertDeviceNestedConfigData(t *testing.T) {
 		"serial":   map[string]interface{}{"port": "/dev/ttyS0", "baud": float64(9600)},
 		"slaveIDs": []interface{}{float64(1), float64(2)},
 		"password": nil,
+		"data":     map[string]interface{}{"offset": float64(1)},
 	}
 	got, err := ConvertDevice(&v1beta1.Device{
 		Spec: v1beta1.DeviceSpec{
