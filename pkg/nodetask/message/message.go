@@ -83,7 +83,7 @@ func (r Resource) String() string {
 
 // IsNodeJobResource returns whether the resource is a node job resource.
 func IsNodeJobResource(r string) bool {
-	return strings.HasPrefix(r, operationsv1alpha2.SchemeGroupVersion.String())
+	return strings.HasPrefix(r, operationsv1alpha2.SchemeGroupVersion.String()+constants.ResourceSep)
 }
 
 // ParseResource parse the node job resource from the message resource.

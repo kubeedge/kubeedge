@@ -45,6 +45,11 @@ func TestResourceCheck(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestIsNodeJobResourceRejectsLongerVersion(t *testing.T) {
+	const resource = "operations.kubeedge.io/v1alpha20/nodeupgradejob/test/node/node1"
+	require.False(t, IsNodeJobResource(resource))
+}
+
 func TestResource(t *testing.T) {
 	res := Resource{
 		APIVersion:   operationsv1alpha2.SchemeGroupVersion.String(),
