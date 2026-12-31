@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 	"k8s.io/klog/v2"
 
@@ -69,7 +70,12 @@ func ConvertDevice(device *v1beta1.Device) (*pb.Device, error) {
 		return nil, errors.New("device cannot be nil")
 	}
 
-	data, err := json.Marshal(device)
+	// The free-form maps are converted below. A user key named "data" would not decode into pb.Device.
+	stripped := *device
+	stripped.Spec.Protocol.ConfigData = withoutData(device.Spec.Protocol.ConfigData)
+	stripped.Spec.Properties = nil
+
+	data, err := json.Marshal(&stripped)
 	if err != nil {
 		klog.Errorf("fail to marshal device %s with err: %v", device.Name, err)
 		return nil, err
@@ -120,13 +126,23 @@ func ConvertDevice(device *v1beta1.Device) (*pb.Device, error) {
 	}
 	return &edgeDevice, nil
 }
+// withoutData empties the map but keeps it non-nil, so the config data is still converted.
+func withoutData(v *v1beta1.CustomizedValue) *v1beta1.CustomizedValue {
+	if v == nil || v.Data == nil {
+		return v
+	}
+	return &v1beta1.CustomizedValue{Data: map[string]interface{}{}}
+}
+
 func convertDeviceProperty(prop *v1beta1.DeviceProperty) (*pb.DeviceProperty, error) {
 	if prop == nil {
 		return nil, errors.New("property cannot be nil")
 	}
 
 	item := new(pb.DeviceProperty)
-	propertyData, err := json.Marshal(prop)
+	stripped := *prop
+	stripped.Visitors.ConfigData = withoutData(prop.Visitors.ConfigData)
+	propertyData, err := json.Marshal(&stripped)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal property: %w", err)
 	}
@@ -255,6 +271,18 @@ func dataToAny(v interface{}) (*anypb.Any, error) {
 			return nil, err
 		}
 		return anyBool, nil
+	case map[string]interface{}, []interface{}, nil:
+		value, err := structpb.NewValue(m)
+		if err != nil {
+			klog.Errorf("structpb new value error: %v", err)
+			return nil, err
+		}
+		anyValue, err := anypb.New(value)
+		if err != nil {
+			klog.Errorf("anypb new error: %v", err)
+			return nil, err
+		}
+		return anyValue, nil
 	default:
 		return nil, fmt.Errorf("%v does not support converting to any", reflect.TypeOf(v))
 	}
