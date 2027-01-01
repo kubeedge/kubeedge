@@ -22,6 +22,7 @@ import (
 
 	"github.com/kubeedge/api/apis/common/constants"
 	"github.com/kubeedge/kubeedge/keadm/cmd/keadm/app/cmd/common"
+	"github.com/kubeedge/kubeedge/pkg/util/keadmset"
 )
 
 type BaseOptions struct {
@@ -152,5 +153,6 @@ func AddConfigUpdateFlags(cmd *cobra.Command, opts *ConfigUpdateOptions) {
 	AddBaseFlags(cmd, &opts.BaseOptions)
 
 	cmd.Flags().StringVar(&opts.Sets, "set", opts.Sets,
-		"Set values on the command line (can specify multiple or separate values with commas: key1=val1,key2=val2)")
+		"Set values on the command line (can specify multiple or separate values with commas: key1=val1,key2=val2; "+
+			keadmset.EqualsSignHelp+")")
 }

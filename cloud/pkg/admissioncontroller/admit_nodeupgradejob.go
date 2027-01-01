@@ -67,7 +67,9 @@ func admitNodeUpgradeJob(review admissionv1.AdmissionReview) *admissionv1.Admiss
 			return admissionResponse(err)
 		}
 
-		return admissionResponse(validateNodeUpgradeJob(&newUpgrade))
+		// The unchanged spec is not validated again: an update of a job created before the current
+		// validation, such as the removal of its finalizer, must pass.
+		return admissionResponse(nil)
 
 	case admissionv1.Delete:
 		//no rule defined for above operations, greenlight for all of above.

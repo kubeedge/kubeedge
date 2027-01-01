@@ -84,18 +84,37 @@ type nodeUpgradeJobActionHandler struct {
 
 func (nodeUpgradeJobActionHandler) preRun(
 	_ctx context.Context,
-	jobname, nodename, _action string,
+	jobname, nodename, action string,
 	specser SpecSerializer,
 ) error {
+	if action == string(operationsv1alpha2.NodeUpgradeJobActionCheck) {
+		// A record lets confirm-upgrade start the upgrade, so it is saved only after the check.
+		return deleteWaitingUpgradeRecords()
+	}
+	return saveUpgradeRecord(jobname, nodename, specser, true)
+}
+
+// deleteWaitingUpgradeRecords deletes the records of older jobs that wait for the confirmation,
+// a confirmation meant for the new job would start them.
+func deleteWaitingUpgradeRecords() error {
+	// A v1alpha1 record is deleted when its upgrade starts, so it is always a waiting one.
+	if err := dbclient.NewUpgradeV1alpha1().Delete(); err != nil {
+		return err
+	}
+	return dbclient.NewUpgrade().DeleteWaiting()
+}
+
+// saveUpgradeRecord saves what confirm-upgrade and the report of the upgrade result need.
+func saveUpgradeRecord(jobname, nodename string, specser SpecSerializer, started bool) error {
 	spec, ok := specser.GetSpec().(*operationsv1alpha2.NodeUpgradeJobSpec)
 	if !ok {
 		return fmt.Errorf("failed to conv spec to NodeUpgradeJobSpec, actual type %T", specser.GetSpec())
 	}
 	upgradeDao := dbclient.NewUpgrade()
-	if err := upgradeDao.Save(jobname, nodename, spec); err != nil {
-		return err
+	if started {
+		return upgradeDao.SaveStarted(jobname, nodename, spec)
 	}
-	return nil
+	return upgradeDao.Save(jobname, nodename, spec)
 }
 
 func (nodeUpgradeJobActionHandler) postRun(
@@ -201,6 +220,11 @@ func (nodeUpgradeJobActionHandler) waitingConfirmation(
 	spec, ok := specser.GetSpec().(*operationsv1alpha2.NodeUpgradeJobSpec)
 	if !ok {
 		resp.err = fmt.Errorf("failed to conv spec to NodeUpgradeJobSpec, actual type %T", specser.GetSpec())
+		return resp
+	}
+	// The check has passed.
+	if err := saveUpgradeRecord(jobname, nodename, specser, false); err != nil {
+		resp.err = err
 		return resp
 	}
 	// If confirmation is required, return false to block the action flow.
@@ -339,4 +363,13 @@ func (nodeUpgradeJobActionHandler) reportActionStatus(jobname, nodename, action 
 		body.Succ = true
 	}
 	message.ReportNodeTaskStatus(res, body)
+
+	// The upgrade has not started, so the rollback is not run. The cloud waits for its result to
+	// end the task of the node, and takes a successful one for a successful task.
+	if action == string(operationsv1alpha2.NodeUpgradeJobActionUpgrade) &&
+		resp.Error() != nil && resp.NeedInterrupt() {
+		body.Action = string(operationsv1alpha2.NodeUpgradeJobActionRollBack)
+		body.Reason = "nothing to roll back, the upgrade has not started: " + body.Reason
+		message.ReportNodeTaskStatus(res, body)
+	}
 }

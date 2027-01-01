@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"gorm.io/gorm"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -52,6 +53,15 @@ var (
 // Whether complete information about node jobs needs to be stored is another matter.
 type Upgrade struct {
 	db *gorm.DB
+}
+
+// upgradeStartLock makes sure that a waiting upgrade is started once, deleted or replaced.
+var upgradeStartLock sync.Mutex
+
+// upgradeRecord is the value of the record.
+type upgradeRecord struct {
+	operationv1alpha2.NodeUpgradeJobSpec
+	Started bool `json:"started,omitempty"`
 }
 
 func NewUpgrade() *Upgrade {
@@ -96,15 +106,87 @@ func (dao *Upgrade) Get() (string, string, *operationv1alpha2.NodeUpgradeJobSpec
 	return jobname, nodename, &spec, nil
 }
 
-// Save saves jobname, nodename and NodeUpgradeJobSpec to metav2 table.
-// A node will only retain one piece of upgrade data.
+// waiting returns the row and the record of an upgrade that waits for the confirmation,
+// or nil if there is none.
+func (dao *Upgrade) waiting() (*models.MetaV2, *upgradeRecord, error) {
+	row, err := onlyOneUpgradeRowByGVR(dao.db, MetaGVRUpgrade.String())
+	if err != nil {
+		return nil, nil, err
+	}
+	if row == nil || row.Value == "" {
+		return nil, nil, nil
+	}
+	var record upgradeRecord
+	if err := json.Unmarshal([]byte(row.Value), &record); err != nil {
+		return row, nil, fmt.Errorf("failed to unmarshal metav2 value to upgradeRecord, err: %v", err)
+	}
+	// Older versions didn't save Started, but a job without confirmation never waits.
+	if record.Started || !record.RequireConfirmation {
+		return nil, nil, nil
+	}
+	return row, &record, nil
+}
+
+// Start marks the upgrade that waits for the confirmation as started and returns its jobname,
+// nodename and NodeUpgradeJobSpec. The spec is nil if no upgrade waits.
+func (dao *Upgrade) Start() (string, string, *operationv1alpha2.NodeUpgradeJobSpec, error) {
+	upgradeStartLock.Lock()
+	defer upgradeStartLock.Unlock()
+
+	row, record, err := dao.waiting()
+	if err != nil || record == nil {
+		return "", "", nil, err
+	}
+	arrs := strings.Split(row.Key, "/")
+	jobname, nodename := arrs[len(arrs)-3], arrs[len(arrs)-1]
+	spec := &record.NodeUpgradeJobSpec
+	record.Started = true
+	buff, err := json.Marshal(record)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("failed to marshal upgradeRecord to json, err: %v", err)
+	}
+	row.Value = string(buff)
+	// Updated in place: if it fails, the upgrade still waits and can be confirmed again.
+	if err := NewMetaV2Service().InsertOrReplaceMetaV2(row); err != nil {
+		return "", "", nil, fmt.Errorf("failed to mark the upgrade as started, err: %w", err)
+	}
+	return jobname, nodename, spec, nil
+}
+
+// DeleteWaiting deletes the record of an upgrade that waits for the confirmation, or that
+// can't be read. The record of a started upgrade stays, the report of its result needs it.
+func (dao *Upgrade) DeleteWaiting() error {
+	upgradeStartLock.Lock()
+	defer upgradeStartLock.Unlock()
+
+	row, _, err := dao.waiting()
+	if row == nil {
+		return err
+	}
+	return dao.Delete()
+}
+
+// Save saves jobname, nodename and NodeUpgradeJobSpec to metav2 table. If the job requires
+// confirmation, the upgrade waits for it. A node will only retain one piece of upgrade data.
 func (dao *Upgrade) Save(jobname, nodename string, spec *operationv1alpha2.NodeUpgradeJobSpec) error {
+	return dao.save(jobname, nodename, upgradeRecord{NodeUpgradeJobSpec: *spec})
+}
+
+// SaveStarted is Save for an upgrade that starts now. It can't be confirmed anymore.
+func (dao *Upgrade) SaveStarted(jobname, nodename string, spec *operationv1alpha2.NodeUpgradeJobSpec) error {
+	return dao.save(jobname, nodename, upgradeRecord{NodeUpgradeJobSpec: *spec, Started: true})
+}
+
+func (dao *Upgrade) save(jobname, nodename string, record upgradeRecord) error {
+	upgradeStartLock.Lock()
+	defer upgradeStartLock.Unlock()
+
 	// Cleaning up historical nodeupgradejobtaskrequests data
 	if err := dao.Delete(); err != nil {
 		return err
 	}
 
-	buff, err := json.Marshal(spec)
+	buff, err := json.Marshal(record)
 	if err != nil {
 		return fmt.Errorf("failed to marshal NodeTaskRequest to json, err: %v", err)
 	}

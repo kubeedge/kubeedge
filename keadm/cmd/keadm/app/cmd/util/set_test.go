@@ -18,6 +18,7 @@ package util
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"testing"
 
@@ -75,6 +76,7 @@ func TestParseSetByEqual(t *testing.T) {
 		set         []string
 		expectNames []string
 		expectVals  []string
+		err         string
 	}{
 		{
 			set:         []string{"name1=value1", "name2=value2", "name3=value3"},
@@ -82,13 +84,22 @@ func TestParseSetByEqual(t *testing.T) {
 			expectVals:  []string{"value1", "value2", "value3"},
 		},
 		{
-			set:         []string{"name1value1", "name2=value2", "name3=value3"},
-			expectNames: []string{"name2", "name3"},
-			expectVals:  []string{"value2", "value3"},
+			set: []string{"name1=value1", "name2value2", "name3=value3"},
+			err: "item 2 has no equals sign, a value with a comma must be in double quotes",
+		},
+		{
+			set:         []string{"name1=dmFsdWU=", "name2=dmFsdQ==", "name3={a=b,c=d}"},
+			expectNames: []string{"name1", "name2", "name3"},
+			expectVals:  []string{"dmFsdWU=", "dmFsdQ==", "{a=b,c=d}"},
 		},
 	}
 	for _, tc := range testCases {
-		names, vals := parseSetByEqual(tc.set)
+		names, vals, err := parseSetByEqual(tc.set)
+		if tc.err != "" {
+			assert.EqualError(t, err, tc.err)
+			continue
+		}
+		assert.NoError(t, err)
 		if !reflect.DeepEqual(names, tc.expectNames) || !reflect.DeepEqual(vals, tc.expectVals) {
 			t.Errorf("Failed for input %v. Expected (%v,%v),got(%v,%v)", tc.set, tc.expectNames, tc.expectVals, names, vals)
 		}
@@ -169,6 +180,25 @@ func TestParseValue(t *testing.T) {
 			s:            `{"key":"value"}`,
 			expectResult: map[string]string{"key": "value"},
 		},
+		// Test case 9: Array input with a colon in some items
+		{
+			s:            "{url=http://x,b=c}",
+			expectResult: []string{"url=http://x", "b=c"},
+		},
+		// Test case 10: Separators in and after quotation marks
+		{
+			s:            `{"a:b": "c:d,e", f:g:h, i :"j"}`,
+			expectResult: map[string]string{"a:b": "c:d,e", "f": "g:h", "i": "j"},
+		},
+		{
+			s:            `{"https://a","https://b"}`,
+			expectResult: []string{"https://a", "https://b"},
+		},
+		// Test case 11: Values of different types
+		{
+			s:            `{"a":1,"b":"c"}`,
+			expectResult: map[string]interface{}{"a": 1, "b": "c"},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -208,6 +238,28 @@ func TestParseArray(t *testing.T) {
 		{
 			s:            `{"1", "2", "3"}`,
 			expectResult: []string{"1", "2", "3"},
+		},
+		// Test case 6: The first item does not decide the type
+		{
+			s:            `{1, a}`,
+			expectResult: []string{"1", "a"},
+		},
+		{
+			s:            `{ 1, 2}`,
+			expectResult: []string{"1", "2"},
+		},
+		{
+			s:            `{1, 2.5}`,
+			expectResult: []float64{1, 2.5},
+		},
+		{
+			s:            `{2.5, a}`,
+			expectResult: []string{"2.5", "a"},
+		},
+		// Test case 7: Separators in quotation marks
+		{
+			s:            `{"a,b", "https://c",d"e,f"g,}`,
+			expectResult: []string{"a,b", "https://c", `d"e`, `f"g`, ""},
 		},
 	}
 
@@ -543,4 +595,116 @@ func TestSetEdgeCoreConfigWithMultiIntValue(t *testing.T) {
 	assert.Equal(t, int64(1000001), cfg.Modules.Edged.TailoredKubeletConfig.MaxOpenFiles)
 	assert.Equal(t, int(9061), cfg.Modules.ServiceBus.Port)
 	assert.Equal(t, uint8(1), cfg.Modules.EventBus.MqttQOS)
+}
+
+func TestParseSetPassword(t *testing.T) {
+	const (
+		field    = "modules.eventBus.mqttPassword="
+		noField  = "item 2 does not start with a field of the config, a value with a comma must be in double quotes"
+		noEquals = "item 2 has no equals sign, a value with a comma must be in double quotes"
+		hidden   = "modules.eventBus.mqttPassword: a double quote or brace inside the value takes in the text after it"
+	)
+	cases := []struct {
+		name    string
+		set     string
+		want    string
+		wantErr string
+	}{
+		{"one equals sign", field + "czNjcjN0MTI=,modules.edgeHub.heartbeat=7", "czNjcjN0MTI=", ""},
+		{"two equals signs", field + "czNjcjN0MQ==,modules.edgeHub.heartbeat=7", "czNjcjN0MQ==", ""},
+		{"quoted field syntax", field + `"abc,def=ghi",modules.edgeHub.heartbeat=7`, "abc,def=ghi", ""},
+		{"unclosed quote in the last field", "modules.edgeHub.heartbeat=7," + field + `a"b`, `a"b`, ""},
+		{"unclosed brace in the last field", "modules.edgeHub.heartbeat=7," + field + `{ab`, `{ab`, ""},
+		{"only a double quote", "modules.edgeHub.heartbeat=7," + field + `"`, `"`, ""},
+		{"only a single quote", field + `',modules.edgeHub.heartbeat=7`, `'`, ""},
+		{"comma", field + `s3c,r3t,modules.edgeHub.heartbeat=7`, "", noEquals},
+		{"comma in single quotes", field + `'s3c,r3t',modules.edgeHub.heartbeat=7`, "", noEquals},
+		{"equals sign after the comma", field + `abc,s3cr3t=x,modules.edgeHub.heartbeat=7`, "", noField},
+		{"equals sign after the comma, upper case", field + `abc,S3cr3t.a=x,modules.edgeHub.heartbeat=7`, "", noField},
+		{"equals sign and quote after the comma", field + `abc,s3cr3t="x,y=z"w`, "", noField},
+		{"unclosed quote", field + `s3cr3t"b,modules.edgeHub.heartbeat=7`, "", hidden},
+		{"quotes in two fields", field + `s3cr3t"b,modules.eventBus.mqttUsername=c"d`, "", hidden},
+		{"unclosed brace", field + `s3cr3t{b,modules.edgeHub.heartbeat=7`, "", hidden},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := v1alpha2.NewDefaultEdgeCoreConfig()
+			err := ParseSet(cfg, c.set)
+			if c.wantErr != "" {
+				assert.EqualError(t, err, c.wantErr)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, c.want, cfg.Modules.EventBus.MqttPassword)
+			assert.EqualValues(t, 7, cfg.Modules.EdgeHub.Heartbeat)
+		})
+	}
+}
+
+func TestParseArrayQuoteItem(t *testing.T) {
+	assert.Equal(t, []string{`"`}, parseValue(`{"}`))
+}
+
+func TestConvertTargetValueNumbers(t *testing.T) {
+	int32Value := int32(7)
+	cases := []struct {
+		value interface{}
+		want  interface{} // or the zero value of the type that cannot hold the value
+		ok    bool
+	}{
+		{255, uint8(255), true},
+		{300, uint8(0), false},
+		{-1, uint8(0), false},
+		{-1, uint64(0), false},
+		{5000000000, int32(0), false},
+		{7.0, int32(7), true},
+		{7.5, int32(0), false},
+		{1e30, int64(0), false},
+		{math.Exp2(63), int64(0), false},
+		{math.NaN(), int64(0), false},
+		{0.1, float32(0.1), true},
+		{1e300, float32(0), false},
+		{7, 7.0, true},
+		{7, &int32Value, true},
+		{7.5, new(int32), false},
+		{65, new(string), false},
+	}
+	for _, c := range cases {
+		targetType := reflect.TypeOf(c.want)
+		t.Run(fmt.Sprintf("%v to %s", c.value, targetType), func(t *testing.T) {
+			got, err := convertTargetValue(targetType, reflect.ValueOf(c.value))
+			if !c.ok {
+				assert.Error(t, err)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, c.want, got.Interface())
+		})
+	}
+}
+
+func TestParseSetRefusesLossyValue(t *testing.T) {
+	const convert = ": Convert to target value failed, err: "
+	for _, c := range []struct{ set, want string }{
+		{"modules.eventBus.mqttQOS=300",
+			"Modules.EventBus.MqttQOS" + convert + "The number does not fit type uint8"},
+		{"modules.edged.tailoredKubeletConfig.syncFrequency=s3cr3t",
+			"Modules.Edged.TailoredKubeletConfig.SyncFrequency" + convert +
+				"The value does not fit type v1.Duration, or has a field that it lacks"},
+		{`Modules.Edged.TailoredKubeletConfig.RegisterWithTaints[0]={"key":"k","unknown":"s3cr3t"}`,
+			"Modules.Edged.TailoredKubeletConfig.RegisterWithTaints" +
+				": Convert to elem value failed, err: The value does not fit type v1.Taint, or has a field that it lacks"},
+		{`modules.edged.tailoredKubeletConfig.evictionHard={"k":"s3cr3t","j":5}`,
+			"Modules.Edged.TailoredKubeletConfig.EvictionHard" + convert +
+				"The value does not fit type map[string]string, or has a field that it lacks"},
+		{`modules.eventBus.mqttPassword={{s3cr3t}:b}`,
+			"Modules.EventBus.MqttPassword" + convert +
+				"Provided value type map[string]string does not match target type string"},
+		{`modules.metaManager.metaServer={"dummyServer":"s3cr3t"}`,
+			"Modules.MetaManager.MetaServer" + convert +
+				"Provided value type map[string]string does not match target type *v1alpha2.MetaServer"},
+	} {
+		err := ParseSet(v1alpha2.NewDefaultEdgeCoreConfig(), c.set)
+		assert.EqualError(t, err, c.want, c.set)
+	}
 }
