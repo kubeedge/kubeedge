@@ -102,7 +102,7 @@ const holdUpgradeLabel = "edge.kubeedge.io/hold-upgrade"
 // Register register edged
 func Register(e *v1alpha2.Edged) {
 	edgedconfig.InitConfigure(e)
-	edged, err := newEdged(e.Enable, e.HostnameOverride, e.RegisterNodeNamespace)
+	edged, err := newEdged(e.Enable, e.HostnameOverride, "default")
 	if err != nil {
 		klog.Errorf("init new edged error, %v", err)
 		os.Exit(1)

@@ -157,9 +157,6 @@ type Edged struct {
 	// RegisterNode enables automatic registration
 	// default true
 	RegisterNode bool `json:"registerNode,omitempty"`
-	// RegisterNodeNamespace indicates register node namespace
-	// default "default"
-	RegisterNodeNamespace string `json:"registerNodeNamespace,omitempty"`
 	// CustomInterfaceName indicates the name of the network interface used for obtaining the IP address.
 	// Setting this will override the setting 'NodeIP' if provided.
 	// If this is not defined the IP address is obtained by the hostname.
