@@ -76,7 +76,7 @@ func (qcc *QuicClient) Init() error {
 	client := qclient.NewQuicClient(option, exOpts)
 	connection, err := client.Connect()
 	if err != nil {
-		klog.Errorf("Init quic connection failed %s", err.Error())
+		klog.Errorf("Init quic connection failed: %s (verify the CA certificate and that cloudcore's advertiseAddress or dnsNames cover %s)", err.Error(), qcc.config.Addr)
 		return err
 	}
 	qcc.client = connection
