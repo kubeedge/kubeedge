@@ -85,7 +85,7 @@ func (r JSONFileReporter) Report(inerr error) error {
 	if err != nil {
 		return fmt.Errorf("failed to marshal upgrade result, err: %v", err)
 	}
-	if err := os.WriteFile(upgradeReportJSONFile, bff, os.ModePerm); err != nil {
+	if err := files.WritePrivateFile(upgradeReportJSONFile, bff); err != nil {
 		return fmt.Errorf("failed to write upgrade result to file %s, err: %v",
 			upgradeReportJSONFile, err)
 	}

@@ -54,6 +54,31 @@ func FileCopy(src, dst string) error {
 	return err
 }
 
+// WritePrivateFile writes data to the file at path, creating it if necessary, and
+// makes it accessible by its owner only. Unlike os.WriteFile, the mode also applies
+// to an existing file and does not depend on the umask. The mode is set before the
+// old content is replaced, so data is never written under a looser mode.
+func WritePrivateFile(path string, data []byte) (err error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := f.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}()
+
+	if err := f.Chmod(0600); err != nil {
+		return err
+	}
+	if err := f.Truncate(0); err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	return err
+}
+
 func FileExists(path string) bool {
 	_, err := os.Stat(path)
 	if err != nil {

@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/kubeedge/kubeedge/pkg/util/files"
 )
 
 func ReadPEMFile(file string) (*pem.Block, error) {
@@ -34,14 +36,17 @@ func ReadPEMFile(file string) (*pem.Block, error) {
 	return p, nil
 }
 
+// WriteDERToPEMFile encodes der as a PEM block of type t and writes it to file with
+// mode 0600. Missing directories are created with mode 0700, the mode of an existing
+// directory is left alone because the configured path may be in a shared directory.
 func WriteDERToPEMFile(file, t string, der []byte) (*pem.Block, error) {
 	dir := filepath.Dir(file)
-	if err := os.MkdirAll(dir, 0722); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("failed to create dir %s, err: %v", dir, err)
 	}
 	block := &pem.Block{Type: t, Bytes: der}
 	bff := pem.EncodeToMemory(block)
-	if err := os.WriteFile(file, bff, 0622); err != nil {
+	if err := files.WritePrivateFile(file, bff); err != nil {
 		return nil, fmt.Errorf("failed to write file %s, err: %v", file, err)
 	}
 	return block, nil

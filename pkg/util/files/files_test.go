@@ -19,6 +19,7 @@ package files
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -61,6 +62,39 @@ func TestFileCopy(t *testing.T) {
 
 		err = FileCopy(src, "b.txt")
 		assert.NoError(t, err)
+	})
+}
+
+func TestWritePrivateFile(t *testing.T) {
+	assertPrivate := func(t *testing.T, path, want string) {
+		t.Helper()
+		got, err := os.ReadFile(path)
+		assert.NoError(t, err)
+		assert.Equal(t, want, string(got))
+		if runtime.GOOS == "windows" {
+			return
+		}
+		fi, err := os.Stat(path)
+		assert.NoError(t, err)
+		assert.Equal(t, os.FileMode(0600), fi.Mode().Perm())
+	}
+
+	t.Run("new file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "new")
+		assert.NoError(t, WritePrivateFile(path, []byte("data")))
+		assertPrivate(t, path, "data")
+	})
+
+	t.Run("existing file with a looser mode", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "existing")
+		assert.NoError(t, os.WriteFile(path, []byte("longer old data"), 0644))
+		assert.NoError(t, WritePrivateFile(path, []byte("data")))
+		assertPrivate(t, path, "data")
+	})
+
+	t.Run("directory not exists", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "missing", "file")
+		assert.ErrorIs(t, WritePrivateFile(path, []byte("data")), os.ErrNotExist)
 	})
 }
 
