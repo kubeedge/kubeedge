@@ -74,6 +74,9 @@ func (h x509CertsHandler) SignCerts(opts SignCertsOptions) (*pem.Block, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse csr, err: %v", err)
 		}
+		if err := csr.CheckSignature(); err != nil {
+			return nil, fmt.Errorf("failed to verify csr signature, err: %v", err)
+		}
 		opts.cfg.CommonName = csr.Subject.CommonName
 		opts.cfg.Organization = csr.Subject.Organization
 		opts.cfg.AltNames.DNSNames = csr.DNSNames

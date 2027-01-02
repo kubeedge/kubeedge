@@ -249,6 +249,71 @@ func TestSignCerts(t *testing.T) {
 		assert.Contains(t, err.Error(), "failed to parse csr")
 	})
 
+	t.Run("Success signing valid CSR", func(t *testing.T) {
+		caDER, caKeyDER, _, err := setupCA()
+		assert.NoError(t, err)
+
+		key, err := handler.GenPrivateKey()
+		assert.NoError(t, err)
+
+		csrPEM, err := handler.CreateCSR(pkix.Name{
+			CommonName:   "valid-node",
+			Organization: []string{"kubeedge"},
+		}, key, nil)
+		assert.NoError(t, err)
+
+		opts := SignCertsOptionsWithCSR(
+			csrPEM.Bytes,
+			caDER,
+			caKeyDER,
+			[]x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+			time.Hour*24,
+		)
+
+		certPEM, err := handler.SignCerts(opts)
+		assert.NoError(t, err)
+		assert.NotNil(t, certPEM)
+
+		cert, err := x509.ParseCertificate(certPEM.Bytes)
+		assert.NoError(t, err)
+		assert.Equal(t, "valid-node", cert.Subject.CommonName)
+		assert.Equal(t, []string{"kubeedge"}, cert.Subject.Organization)
+	})
+
+	t.Run("Error invalid CSR signature", func(t *testing.T) {
+		caDER, caKeyDER, _, err := setupCA()
+		assert.NoError(t, err)
+
+		key, err := handler.GenPrivateKey()
+		assert.NoError(t, err)
+
+		csrPEM, err := handler.CreateCSR(pkix.Name{
+			CommonName:   "tampered-node",
+			Organization: []string{"kubeedge"},
+		}, key, nil)
+		assert.NoError(t, err)
+
+		tampered := append([]byte(nil), csrPEM.Bytes...)
+		tampered[len(tampered)-1] ^= 0xff
+
+		// Ensure the modified DER still parses as a CSR so the failure comes from signature verification.
+		_, err = x509.ParseCertificateRequest(tampered)
+		assert.NoError(t, err)
+
+		opts := SignCertsOptionsWithCSR(
+			tampered,
+			caDER,
+			caKeyDER,
+			[]x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+			time.Hour*24,
+		)
+
+		certPEM, err := handler.SignCerts(opts)
+		assert.Error(t, err)
+		assert.Nil(t, certPEM)
+		assert.Contains(t, err.Error(), "failed to verify csr signature")
+	})
+
 	t.Run("Error empty CommonName", func(t *testing.T) {
 		caDER, caKeyDER, _, err := setupCA()
 		assert.NoError(t, err)
