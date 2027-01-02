@@ -41,6 +41,7 @@ func TestBuildUpgradeMessage(t *testing.T) {
 		wantAction   api.Action
 		wantNodeName string
 		wantReason   string
+		wantErr      bool
 	}{
 		{
 			name: "upgrade success",
@@ -82,11 +83,34 @@ func TestBuildUpgradeMessage(t *testing.T) {
 			wantNodeName: "edge-node-3",
 			wantReason:   "upgrade and rollback both failed",
 		},
+		{
+			name: "unknown status returns error",
+			resp: commontypes.NodeUpgradeJobResponse{
+				UpgradeID: "job-999",
+				NodeName:  "edge-node-4",
+				Status:    "upgrade_failed",
+			},
+			wantErr: true,
+		},
+		{
+			name: "missing status returns error",
+			resp: commontypes.NodeUpgradeJobResponse{
+				UpgradeID: "job-000",
+				NodeName:  "edge-node-5",
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			msg := buildUpgradeMessage(tt.resp)
+			msg, err := buildUpgradeMessage(tt.resp)
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "unknown upgrade status")
+				return
+			}
+			require.NoError(t, err)
 
 			assert.Equal(t, modules.CloudHubModuleName, msg.GetSource())
 			assert.Equal(t, modules.CloudHubModuleGroup, msg.GetGroup())
@@ -120,6 +144,22 @@ func TestUpgradeEdgeInvalidRequests(t *testing.T) {
 		// Keep the request valid JSON so only the size check can reject it.
 		oversized := append([]byte("{}"), bytes.Repeat([]byte(" "), int(millionByte)-1)...)
 		req := httptest.NewRequest(http.MethodPost, "/upgrade", bytes.NewReader(oversized))
+		rec := httptest.NewRecorder()
+		container.ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+
+	t.Run("unknown status returns 400", func(t *testing.T) {
+		body := `{"upgradeID":"job-1","nodeName":"edge-1","status":"upgrade_failed"}`
+		req := httptest.NewRequest(http.MethodPost, "/upgrade", bytes.NewBufferString(body))
+		rec := httptest.NewRecorder()
+		container.ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+
+	t.Run("missing status returns 400", func(t *testing.T) {
+		body := `{"upgradeID":"job-1","nodeName":"edge-1"}`
+		req := httptest.NewRequest(http.MethodPost, "/upgrade", bytes.NewBufferString(body))
 		rec := httptest.NewRecorder()
 		container.ServeHTTP(rec, req)
 		assert.Equal(t, http.StatusBadRequest, rec.Code)

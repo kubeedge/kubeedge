@@ -70,7 +70,14 @@ func UpgradeEdge(request *restful.Request, response *restful.Response) {
 		return
 	}
 
-	msg := buildUpgradeMessage(resp)
+	msg, err := buildUpgradeMessage(resp)
+	if err != nil {
+		err = response.WriteError(http.StatusBadRequest, err)
+		if err != nil {
+			klog.Warning(err.Error())
+		}
+		return
+	}
 	beehiveContext.Send(modules.TaskManagerModuleName, msg)
 
 	if _, err = response.Write([]byte("ok")); err != nil {
@@ -78,25 +85,28 @@ func UpgradeEdge(request *restful.Request, response *restful.Response) {
 	}
 }
 
-func buildUpgradeMessage(resp commontypes.NodeUpgradeJobResponse) beehiveModel.Message {
+func buildUpgradeMessage(resp commontypes.NodeUpgradeJobResponse) (beehiveModel.Message, error) {
 	newResp := commontypes.NodeTaskResponse{
 		NodeName: resp.NodeName,
-		Event:    "Upgrade",
-		Action:   api.ActionSuccess,
 		Reason:   resp.Reason,
 	}
 
 	switch resp.Status {
+	case UpgradeSuccess:
+		newResp.Event = "Upgrade"
+		newResp.Action = api.ActionSuccess
 	case UpgradeFailedRollbackSuccess:
 		newResp.Event = "Rollback"
 		newResp.Action = api.ActionSuccess
 	case UpgradeFailedRollbackFailed:
 		newResp.Event = "Rollback"
 		newResp.Action = api.ActionFailure
+	default:
+		return beehiveModel.Message{}, fmt.Errorf("unknown upgrade status: %q", resp.Status)
 	}
 
 	msg := beehiveModel.NewMessage("").SetRoute(modules.CloudHubModuleName, modules.CloudHubModuleGroup).
 		SetResourceOperation(fmt.Sprintf("task/%s/node/%s", resp.UpgradeID, resp.NodeName), util.TaskUpgrade).
 		FillBody(newResp)
-	return *msg
+	return *msg, nil
 }
