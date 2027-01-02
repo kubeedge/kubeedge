@@ -186,6 +186,8 @@ func (c *Controller) syncEdgeApplication(ctx context.Context, edgeApp *appsv1alp
 	if err := c.deleteRedundantResources(ctx, edgeApp, modifiedTmplInfos); err != nil {
 		klog.Errorf("failed to delete redundant resource for EdgeApplication %s/%s, %v", edgeApp.Namespace, edgeApp.Name, err)
 		errs = append(errs, err)
+		// Keep the annotation so the next reconcile retries the remaining deletions.
+		return controllerruntime.Result{}, errors.NewAggregate(errs)
 	}
 
 	// 5. update the LastContainedResourcesAnnotation
@@ -428,11 +430,14 @@ func (c *Controller) removeResource(ctx context.Context, info utils.ResourceInfo
 		Kind:    info.Kind,
 	}
 	unstructuredObj.SetGroupVersionKind(gvk)
-	if err := c.Client.Get(ctx, types.NamespacedName{Namespace: info.Namespace, Name: info.Name}, unstructuredObj); err != nil && apierrors.IsNotFound(err) {
+	if err := c.Client.Get(ctx, types.NamespacedName{Namespace: info.Namespace, Name: info.Name}, unstructuredObj); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
 		return fmt.Errorf("failed to get obj %s/%s of gvk %s, %v", info.Namespace, info.Name, gvk, err)
 	}
 
-	if err := c.Client.Delete(ctx, unstructuredObj); err != nil && apierrors.IsNotFound(err) {
+	if err := c.Client.Delete(ctx, unstructuredObj); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("failed to delete obj %s/%s of gvk %s, %v", info.Namespace, info.Name, gvk, err)
 	}
 	return nil
@@ -565,6 +570,7 @@ func setOwnerReference(obj *unstructured.Unstructured, edgeApp *appsv1alpha1.Edg
 	for i := range ownerReferences {
 		ownerReference := &ownerReferences[i]
 		if ownerReference.APIVersion == edgeApp.APIVersion &&
+			ownerReference.Controller != nil &&
 			*ownerReference.Controller &&
 			ownerReference.Kind == edgeApp.Kind {
 			// one obj can only have one edgeApp as its owner
