@@ -25,7 +25,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang/protobuf/proto"
 	"github.com/gorilla/websocket"
+
+	"github.com/kubeedge/beehive/pkg/core/model"
+	"github.com/kubeedge/kubeedge/pkg/viaduct/pkg/packer"
+	"github.com/kubeedge/kubeedge/pkg/viaduct/pkg/protos/message"
+	"github.com/kubeedge/kubeedge/pkg/viaduct/pkg/translator"
 )
 
 // newWSPair returns a connected server/client websocket pair backed by an
@@ -107,4 +113,52 @@ func TestWSLaneReadDelivers(t *testing.T) {
 	if err != nil || n != len("hello") {
 		t.Fatalf("Read = (%d, %v), want (%d, nil)", n, err, len("hello"))
 	}
+}
+
+// TestWSLaneReadMessageRejectsMissingHeaderOrRouter verifies that frames whose
+// protobuf payload omits Header or Router return an error instead of panicking.
+func TestWSLaneReadMessageRejectsMissingHeaderOrRouter(t *testing.T) {
+	onlyHeader, err := proto.Marshal(&message.Message{
+		Header: &message.MessageHeader{ID: "msg-1"},
+	})
+	if err != nil {
+		t.Fatalf("marshal header-only message: %v", err)
+	}
+	onlyRouter, err := proto.Marshal(&message.Message{
+		Router: &message.MessageRouter{Source: "edge"},
+	})
+	if err != nil {
+		t.Fatalf("marshal router-only message: %v", err)
+	}
+
+	cases := []struct {
+		name    string
+		payload []byte
+	}{
+		{name: "empty payload", payload: []byte{}},
+		{name: "missing router", payload: onlyHeader},
+		{name: "missing header", payload: onlyRouter},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server, client := newWSPair(t)
+			if _, err := packer.NewWriter(NewWSLane(server)).Write(tc.payload); err != nil {
+				t.Fatalf("write viaduct frame: %v", err)
+			}
+			var got model.Message
+			if err := NewWSLane(client).ReadMessage(&got); err == nil {
+				t.Fatalf("ReadMessage succeeded for %s, want error", tc.name)
+			}
+		})
+	}
+
+	t.Run("nil model message", func(t *testing.T) {
+		if err := translator.NewTran().Decode(onlyHeader, (*model.Message)(nil)); err == nil {
+			t.Fatal("Decode succeeded for nil *model.Message, want error")
+		}
+		if _, err := translator.NewTran().Encode((*model.Message)(nil)); err == nil {
+			t.Fatal("Encode succeeded for nil *model.Message, want error")
+		}
+	})
 }
