@@ -3,13 +3,10 @@ package metaserver
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
-	"encoding/pem"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
-	"os"
+	"sync/atomic"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -30,7 +27,6 @@ import (
 	apirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/server"
 	genericfilters "k8s.io/apiserver/pkg/server/filters"
-	certutil "k8s.io/client-go/util/cert"
 	"k8s.io/client-go/util/keyutil"
 	"k8s.io/klog/v2"
 	"k8s.io/kubernetes/pkg/api/legacyscheme"
@@ -183,9 +179,15 @@ func (ls *MetaServer) startHTTPSServer(addr string, stopChan <-chan struct{}) {
 
 func (ls *MetaServer) Start(stopChan <-chan struct{}) {
 	if kefeatures.DefaultFeatureGate.Enabled(kefeatures.RequireAuthorization) {
-		err := ls.prepareServer()
+		err := ls.prepareServer(stopChan)
 		if err != nil {
-			panic(err)
+			select {
+			case <-stopChan:
+				klog.Infof("[metaserver]stopped before it served: %v", err)
+				return
+			default:
+				panic(err)
+			}
 		}
 		go ls.startHTTPSServer(metaserverconfig.Config.Server, stopChan)
 		go ls.startHTTPSServer(metaserverconfig.Config.DummyServer, stopChan)
@@ -272,7 +274,7 @@ func BuildHandlerChain(handler http.Handler, ls *MetaServer) http.Handler {
 	return handler
 }
 
-func (ls *MetaServer) prepareServer() error {
+func (ls *MetaServer) prepareServer(stopChan <-chan struct{}) error {
 	err := setupDummyInterface()
 	if err != nil {
 		return fmt.Errorf("setup dummy interface err: %v", err)
@@ -291,13 +293,13 @@ func (ls *MetaServer) prepareServer() error {
 		return fmt.Errorf("failed to initialize certificate manager: %v", err)
 	}
 
-	err = certificateManager.WaitForCAReady()
+	err = certificateManager.WaitForCAReady(stopChan)
 	if err != nil {
 		return fmt.Errorf("wait for CA ready failed: %v", err)
 	}
 
 	certificateManager.Start()
-	err = certificateManager.WaitForCertReady()
+	err = certificateManager.WaitForCertReady(stopChan)
 	if err != nil {
 		return fmt.Errorf("wait for cert ready failed: %v", err)
 	}
@@ -319,28 +321,31 @@ func (ls *MetaServer) getCertIPs() ([]net.IP, error) {
 }
 
 func (ls *MetaServer) makeTLSConfig() (*tls.Config, error) {
-	ca, err := os.ReadFile(fmt.Sprintf("%s/ca.crt", certificate.CertificatesDir))
-	if err != nil {
-		return nil, fmt.Errorf("read CA failed: %v", err)
-	}
-
-	block, _ := pem.Decode(ca)
-	pool := x509.NewCertPool()
-	ok := pool.AppendCertsFromPEM(pem.EncodeToMemory(&pem.Block{Type: certutil.CertificateBlockType, Bytes: block.Bytes}))
-	if !ok {
-		return nil, errors.New("failed to load ca content")
-	}
-
-	return &tls.Config{
-		ClientCAs:  pool,
+	scm := ls.serverCeriticateManager
+	base := &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		ClientAuth: tls.VerifyClientCertIfGiven,
 		GetCertificate: func(info *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			cert := ls.serverCeriticateManager.Current()
+			cert := scm.Current()
 			if cert == nil {
 				return nil, fmt.Errorf("no serving certificate available for the kubelet")
 			}
 			return cert, nil
 		},
-	}, nil
+	}
+	// The CA is fetched again after a reconnect: build a config per CA.
+	// It keeps GetCertificate: without it, ListenAndServeTLS("", "") looks for cert files.
+	var current atomic.Pointer[tls.Config]
+	config := base.Clone()
+	config.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		pool := scm.ClientCAs()
+		if c := current.Load(); c != nil && c.ClientCAs == pool {
+			return c, nil
+		}
+		c := base.Clone()
+		c.ClientCAs = pool
+		current.Store(c)
+		return c, nil
+	}
+	return config, nil
 }

@@ -32,6 +32,9 @@ var (
 	// successfully established between edge and cloud
 	isCloudConnected = false
 
+	// connections counts the connections established so far
+	connections uint64
+
 	lock sync.RWMutex
 
 	// ErrConnectionLost is sentinel err to indicate connection is lost between EdgeCore and CloudCore
@@ -44,7 +47,18 @@ var (
 func SetConnected(isConnected bool) {
 	lock.Lock()
 	defer lock.Unlock()
+	if isConnected && !isCloudConnected {
+		connections++
+	}
 	isCloudConnected = isConnected
+}
+
+// Connection returns whether edge and cloud are connected and the number of
+// connections established so far, which tells a new connection apart.
+func Connection() (bool, uint64) {
+	lock.RLock()
+	defer lock.RUnlock()
+	return isCloudConnected, connections
 }
 
 // IsConnected return isCloudConnected
