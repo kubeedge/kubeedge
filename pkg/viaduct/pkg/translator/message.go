@@ -19,6 +19,10 @@ func NewTran() *MessageTranslator {
 }
 
 func (t *MessageTranslator) protoToModel(src *message.Message, dst *model.Message) error {
+	if src == nil || src.Header == nil || src.Router == nil {
+		return fmt.Errorf("invalid message: missing header or router")
+	}
+
 	dst.BuildHeader(src.Header.ID, src.Header.ParentID, int64(src.Header.Timestamp)).
 		BuildRouter(src.Router.Source, src.Router.Group, src.Router.Resouce, src.Router.Operation).
 		FillBody(src.Content)
@@ -58,7 +62,7 @@ func (t *MessageTranslator) modelToProto(src *model.Message, dst *message.Messag
 
 func (t *MessageTranslator) Decode(raw []byte, msg interface{}) error {
 	modelMessage, ok := msg.(*model.Message)
-	if !ok {
+	if !ok || modelMessage == nil {
 		return fmt.Errorf("bad msg type")
 	}
 
@@ -68,13 +72,12 @@ func (t *MessageTranslator) Decode(raw []byte, msg interface{}) error {
 		klog.Error("failed to unmarshal payload")
 		return err
 	}
-	_ = t.protoToModel(&protoMessage, modelMessage)
-	return nil
+	return t.protoToModel(&protoMessage, modelMessage)
 }
 
 func (t *MessageTranslator) Encode(msg interface{}) ([]byte, error) {
 	modelMessage, ok := msg.(*model.Message)
-	if !ok {
+	if !ok || modelMessage == nil {
 		return nil, fmt.Errorf("bad msg type")
 	}
 
