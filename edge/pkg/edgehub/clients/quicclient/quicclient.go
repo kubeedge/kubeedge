@@ -54,12 +54,14 @@ func (qcc *QuicClient) Init() error {
 		return fmt.Errorf("failed to load ca file: %s", err.Error())
 	}
 	pool := x509.NewCertPool()
-	pool.AppendCertsFromPEM(caCrt)
+	if ok := pool.AppendCertsFromPEM(caCrt); !ok {
+		return fmt.Errorf("cannot parse the certificates")
+	}
 
 	tlsConfig := &tls.Config{
 		RootCAs:            pool,
 		Certificates:       []tls.Certificate{cert},
-		InsecureSkipVerify: true,
+		InsecureSkipVerify: false,
 	}
 
 	option := qclient.Options{
@@ -74,7 +76,7 @@ func (qcc *QuicClient) Init() error {
 	client := qclient.NewQuicClient(option, exOpts)
 	connection, err := client.Connect()
 	if err != nil {
-		klog.Errorf("Init quic connection failed %s", err.Error())
+		klog.Errorf("Init quic connection failed: %s (verify the CA certificate and that cloudcore's advertiseAddress or dnsNames cover %s)", err.Error(), qcc.config.Addr)
 		return err
 	}
 	qcc.client = connection
