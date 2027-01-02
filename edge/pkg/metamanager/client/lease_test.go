@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/kubeedge/beehive/pkg/core/model"
+	"github.com/kubeedge/kubeedge/edge/pkg/common/cloudconnection"
 	"github.com/kubeedge/kubeedge/edge/pkg/common/modules"
 )
 
@@ -140,11 +141,22 @@ func TestLeases_Get(t *testing.T) {
 		},
 	}
 
+	// Offline, metamanager answers from the edge database with a list of rows.
+	fromDB := func(rows ...string) func(*model.Message) (*model.Message, error) {
+		return func(message *model.Message) (*model.Message, error) {
+			resp := message.NewRespByMessage(message, rows)
+			resp.SetRoute(modules.MetaManagerModuleName, modules.MetaGroup)
+			return resp, nil
+		}
+	}
+	stored, _ := json.Marshal(expectedLease)
+
 	testCases := []struct {
 		name          string
 		respFunc      func(*model.Message) (*model.Message, error)
 		expectedLease *coordinationv1.Lease
 		expectErr     bool
+		errIs         error
 	}{
 		{
 			name: "Successful Get",
@@ -182,6 +194,8 @@ func TestLeases_Get(t *testing.T) {
 			expectedLease: nil,
 			expectErr:     true,
 		},
+		{name: "offline, lease in the edge database", respFunc: fromDB(string(stored)), expectedLease: expectedLease},
+		{name: "offline, no lease in the edge database", respFunc: fromDB(), expectErr: true, errIs: cloudconnection.ErrConnectionLost},
 	}
 
 	for _, test := range testCases {
@@ -204,6 +218,9 @@ func TestLeases_Get(t *testing.T) {
 			if test.expectErr {
 				assert.Error(err)
 				assert.Nil(lease)
+				if test.errIs != nil {
+					assert.ErrorIs(err, test.errIs)
+				}
 			} else {
 				assert.NoError(err)
 				assert.Equal(test.expectedLease, lease)

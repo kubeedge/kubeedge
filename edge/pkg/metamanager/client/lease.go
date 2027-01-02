@@ -25,6 +25,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/kubeedge/beehive/pkg/core/model"
+	"github.com/kubeedge/kubeedge/edge/pkg/common/cloudconnection"
 	"github.com/kubeedge/kubeedge/edge/pkg/common/message"
 	"github.com/kubeedge/kubeedge/edge/pkg/common/modules"
 )
@@ -101,7 +102,29 @@ func (c *leases) Get(name string) (*coordinationv1.Lease, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse message to lease failed, err: %v", err)
 	}
+	// Without a connection, metamanager answers with the rows of the edge database.
+	if resp.GetOperation() == model.ResponseOperation && resp.GetSource() == modules.MetaManagerModuleName {
+		return handleLeaseFromMetaDB(content)
+	}
 	return handleLeaseResp(content)
+}
+
+func handleLeaseFromMetaDB(content []byte) (*coordinationv1.Lease, error) {
+	var lists []string
+	if err := json.Unmarshal(content, &lists); err != nil {
+		return nil, fmt.Errorf("unmarshal message to lease list from db failed, err: %v", err)
+	}
+	if len(lists) == 0 {
+		return nil, fmt.Errorf("lease is not in the edge database: %w", cloudconnection.ErrConnectionLost)
+	}
+	if len(lists) != 1 {
+		return nil, fmt.Errorf("lease length from meta db is %d", len(lists))
+	}
+	var lease coordinationv1.Lease
+	if err := json.Unmarshal([]byte(lists[0]), &lease); err != nil {
+		return nil, fmt.Errorf("unmarshal message to lease from db failed, err: %v", err)
+	}
+	return &lease, nil
 }
 
 func handleLeaseResp(content []byte) (*coordinationv1.Lease, error) {
