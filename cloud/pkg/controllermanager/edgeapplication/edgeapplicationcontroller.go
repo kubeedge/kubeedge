@@ -186,6 +186,8 @@ func (c *Controller) syncEdgeApplication(ctx context.Context, edgeApp *appsv1alp
 	if err := c.deleteRedundantResources(ctx, edgeApp, modifiedTmplInfos); err != nil {
 		klog.Errorf("failed to delete redundant resource for EdgeApplication %s/%s, %v", edgeApp.Namespace, edgeApp.Name, err)
 		errs = append(errs, err)
+		// Keep the annotation so the next reconcile retries the remaining deletions.
+		return controllerruntime.Result{}, errors.NewAggregate(errs)
 	}
 
 	// 5. update the LastContainedResourcesAnnotation
