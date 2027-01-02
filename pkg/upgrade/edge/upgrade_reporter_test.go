@@ -18,6 +18,9 @@ package edge
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -63,5 +66,40 @@ func TestJSONFileReporter(t *testing.T) {
 		assert.Equal(t, "test error", info.ErrorMessage)
 		assert.Equal(t, "v1.20.0", info.FromVersion)
 		assert.Equal(t, "v1.21.0", info.ToVersion)
+	})
+}
+
+func TestJSONFileReporterFileMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes are not supported on Windows")
+	}
+	srcJSONFile := upgradeReportJSONFile
+	defer func() {
+		upgradeReportJSONFile = srcJSONFile
+	}()
+
+	report := func(t *testing.T) {
+		t.Helper()
+		err := NewJSONFileReporter(EventTypeUpgrade, "v1.20.0", "v1.21.0").Report(nil)
+		assert.NoError(t, err)
+		fi, err := os.Stat(upgradeReportJSONFile)
+		assert.NoError(t, err)
+		assert.Equal(t, os.FileMode(0600), fi.Mode().Perm())
+		info, err := ParseJSONReporterInfo()
+		assert.NoError(t, err)
+		assert.Equal(t, "v1.21.0", info.ToVersion)
+	}
+
+	t.Run("new file", func(t *testing.T) {
+		upgradeReportJSONFile = filepath.Join(t.TempDir(), "report.json")
+		report(t)
+	})
+
+	t.Run("existing file with a looser mode", func(t *testing.T) {
+		upgradeReportJSONFile = filepath.Join(t.TempDir(), "report.json")
+		assert.NoError(t, os.WriteFile(upgradeReportJSONFile, []byte("{}"), 0600))
+		// Not subject to the umask, unlike the mode given to os.WriteFile.
+		assert.NoError(t, os.Chmod(upgradeReportJSONFile, 0666))
+		report(t)
 	})
 }
